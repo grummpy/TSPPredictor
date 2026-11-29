@@ -64,6 +64,7 @@ def event_window_study(prices: pd.DataFrame, events: pd.DataFrame, pre: int = 20
             {
                 "category": str(category),
                 "n_events": int(len(locs)),
+                "sample": sample_badge(len(locs)),
                 "offsets": list(range(-pre, post + 1)),
                 "funds": funds,
             }
@@ -130,6 +131,7 @@ def gpr_spike_study(prices: pd.DataFrame, gpr_spike: pd.Series, pre: int = 20, p
     return {
         "note": SMALL_SAMPLE + " GPR spikes use the lagged Caldara-Iacoviello index.",
         "n": int(len(index_ok)),
+        "sample": sample_badge(len(index_ok)),
         "cooldown_sessions": int(cooldown),
         "skipped_overlapping": int(len(spike_starts(gpr_spike.to_numpy(dtype=float), 0)) - len(starts)),
         "spike_dates": [dates[i].strftime("%Y-%m-%d") for i in index_ok],
@@ -190,6 +192,7 @@ def seasonality(prices: pd.DataFrame) -> dict:
                     "mean_excess": None if mean is None else round(mean, 6),
                     "t_stat": None if t_stat is None else round(t_stat, 3),
                     "n": n,
+                    "sample": sample_badge(n),
                 }
             )
     # Turn of month: last session plus first three, versus the other sessions. Descriptive.
@@ -331,11 +334,14 @@ def missed_best_days(c_returns: np.ndarray, weights: np.ndarray, ks: tuple[int, 
     ranked = [int(i) for i in order[::-1] if valid[i]]
     worst = [int(i) for i in order if valid[i]]
     rows = []
-    for k in ks:
+    weighted = weighted_missed_days(rets, weights, ks)
+    for k, w in zip(ks, weighted["rows"]):
         chosen = ranked[:k]
         in_g = [i for i in chosen if weights[i, 0] >= 0.5]
         missed_sum = float(np.sum(rets[in_g])) if in_g else 0.0
-        rows.append({"k": k, "missed": int(len(in_g)), "sum_of_missed_simple_returns": round(missed_sum, 6)})
+        rows.append({"k": k, "missed": int(len(in_g)), "sum_of_missed_simple_returns": round(missed_sum, 6),
+                     # Nov 29: partial G shares count too, weighted by the G share actually held.
+                     "weighted_missed_return": w["weighted_missed_return"], "partial_g_sessions": w["partial_g_sessions"]})
     best50 = set(ranked[:50])
     worst50 = set(worst[:50])
     near = 0
@@ -351,6 +357,68 @@ def missed_best_days(c_returns: np.ndarray, weights: np.ndarray, ks: tuple[int, 
             f"{near} of the 50 best C Fund sessions fell within 10 sessions of one of the 50 worst."
         ),
     }
+
+
+def weighted_missed_days(c_returns: np.ndarray, weights: np.ndarray, ks: tuple[int, ...] = (10, 20, 50)) -> dict:
+    """Missed best-day return weighted by the actual G share (a 30% G day misses 30% of that day)."""
+    rets = np.asarray(c_returns, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    valid = np.isfinite(rets)
+    order = np.argsort(np.where(valid, rets, -np.inf))[::-1]
+    ranked = [int(i) for i in order if valid[i]]
+    g = np.clip(np.nan_to_num(weights[:, 0], nan=0.0), 0.0, 1.0)
+    rows = []
+    for k in ks:
+        chosen = ranked[:k]
+        rows.append({"k": k, "weighted_missed_return": round(float(sum(rets[i] * g[i] for i in chosen)), 6),
+                     "partial_g_sessions": int(sum(1 for i in chosen if 0 < g[i] < 0.5)),
+                     "mean_g_share": round(float(np.mean(g[chosen])), 4) if chosen else None})
+    return {"rows": rows, "note": "Each best session's return times the G share held that session. Simple returns, not compounded."}
+
+
+def best_days_table(c_returns: np.ndarray, weights: np.ndarray, dates, n: int = 20) -> dict:
+    """Best and worst C Fund sessions with the G share held on each (Best Days Explorer)."""
+    rets = np.asarray(c_returns, dtype=float)
+    g = np.clip(np.nan_to_num(np.asarray(weights, dtype=float)[:, 0], nan=0.0), 0.0, 1.0)
+    valid = np.where(np.isfinite(rets))[0]
+    order = valid[np.argsort(rets[valid])]
+    stamp = lambda i: pd.Timestamp(dates[i]).strftime("%Y-%m-%d")  # noqa: E731
+    row = lambda i: {"date": stamp(i), "c_return": round(float(rets[i]), 6), "g_share": round(float(g[i]), 4)}  # noqa: E731
+    return {"best": [row(int(i)) for i in order[::-1][:n]], "worst": [row(int(i)) for i in order[:n]]}
+
+
+SAMPLE_MIN = 5
+SAMPLE_MEDIUM = 20
+SAMPLE_LARGE = 60
+
+
+def sample_badge(n: int | None) -> dict:
+    """Small / medium / large sample label; below SAMPLE_MIN the study should be greyed out."""
+    n = int(n or 0)
+    size = "large" if n >= SAMPLE_LARGE else "medium" if n >= SAMPLE_MEDIUM else "small"
+    return {"n": n, "size": size, "below_minimum": n < SAMPLE_MIN, "minimum": SAMPLE_MIN}
+
+
+_COUNT_KEYS = ("n_events", "n_spikes", "n", "turn_n", "other_n", "nov_apr_n", "may_oct_n", "count")
+
+
+def study_sample_sizes(report, path: str = "") -> list[dict]:
+    """Nov 29: the event or observation count behind every study found in a report (walks nested dicts)."""
+    out: list[dict] = []
+    if isinstance(report, dict):
+        for key in _COUNT_KEYS:
+            value = report.get(key)
+            if isinstance(value, int | np.integer) and not isinstance(value, bool):
+                label = report.get("category") or report.get("fund") or report.get("id") or ""
+                out.append({"path": path or "/", "field": key, "label": str(label), **sample_badge(int(value))})
+                break
+        for k, v in report.items():
+            if isinstance(v, dict | list):
+                out += study_sample_sizes(v, f"{path}/{k}")
+    elif isinstance(report, list):
+        for i, v in enumerate(report):
+            out += study_sample_sizes(v, f"{path}[{i}]")
+    return out
 
 
 def cost_of_being_wrong(
@@ -445,23 +513,32 @@ def g_versus_f(prices: pd.DataFrame, monthly: pd.DataFrame) -> dict:
     }
 
 
-def fan_chart(fund_returns: np.ndarray, dates: pd.DatetimeIndex, n_boot: int = 300, seed: int = 0) -> dict:
-    """Block-bootstrap terminal wealth at 1, 3, and 5 years. Resampled history, not a forecast."""
-    rets = np.asarray(fund_returns, dtype=float)
-    rets = rets[np.isfinite(rets)]
-    horizons = {"1y": 252, "3y": 252 * 3, "5y": 252 * 5}
-    block = 21
+FAN_N_BOOT = 2000
+FAN_BLOCK = 21
+FAN_SEED = 0
+FAN_HORIZONS = {"1y": 252, "3y": 252 * 3, "5y": 252 * 5}
+
+
+def _fan_n_boot(n_boot: int | None) -> int:
+    import os
+
+    if n_boot is None:
+        raw = os.environ.get("TSP_FAN_N_BOOT", "")
+        n_boot = int(raw) if raw.strip().isdigit() else FAN_N_BOOT
+    if n_boot < 50:
+        raise ValueError("n_boot must be at least 50")
+    return int(n_boot)
+
+
+def _fan_bands(rets: np.ndarray, n_boot: int, block: int, seed: int) -> dict:
     rng = np.random.default_rng(seed)
     out = {}
-    if len(rets) < block + 5:
-        return {"available": False}
-    n_blocks = {name: int(np.ceil(h / block)) for name, h in horizons.items()}
-    for name, horizon in horizons.items():
-        starts = rng.integers(0, len(rets) - block + 1, size=(n_boot, n_blocks[name]))
-        terminals = np.empty(n_boot)
-        for i in range(n_boot):
-            idx = np.concatenate([np.arange(s, s + block) for s in starts[i]])[:horizon]
-            terminals[i] = float(np.prod(1.0 + rets[idx]))
+    logs = np.log1p(rets)
+    for name, horizon in FAN_HORIZONS.items():
+        n_blocks = int(np.ceil(horizon / block))
+        starts = rng.integers(0, len(rets) - block + 1, size=(n_boot, n_blocks))
+        idx = (starts[:, :, None] + np.arange(block)[None, None, :]).reshape(n_boot, -1)[:, :horizon]
+        terminals = np.exp(logs[idx].sum(axis=1))
         qs = np.quantile(terminals, [0.1, 0.25, 0.5, 0.75, 0.9])
         out[name] = {
             "horizon_sessions": horizon,
@@ -471,12 +548,76 @@ def fan_chart(fund_returns: np.ndarray, dates: pd.DatetimeIndex, n_boot: int = 3
             "p75": round(float(qs[3]), 4),
             "p90": round(float(qs[4]), 4),
         }
+    return out
+
+
+def fan_chart(fund_returns: np.ndarray, dates: pd.DatetimeIndex, n_boot: int | None = None, seed: int = FAN_SEED,
+              block: int = FAN_BLOCK) -> dict:
+    """Block-bootstrap terminal wealth at 1, 3, and 5 years. Resampled history, not a forecast.
+
+    Nov 29: ``n_boot`` defaults to 2000 (``TSP_FAN_N_BOOT`` overrides) so the p10/p90 tails stop moving
+    from run to run; the block length is a parameter; the output records seed, draws, block length and
+    how many non-finite returns were dropped, so any chart can be rebuilt exactly.
+    """
+    n_boot = _fan_n_boot(n_boot)
+    if block < 1:
+        raise ValueError("block must be >= 1")
+    raw = np.asarray(fund_returns, dtype=float)
+    finite = np.isfinite(raw)
+    rets = raw[finite]
+    dropped = int((~finite).sum())
+    leading = int(np.argmax(finite)) if finite.any() else len(raw)
+    settings = {"seed": int(seed), "n_boot": n_boot, "block": int(block),
+                "dropped_non_finite": dropped, "dropped_inside_sample": max(0, dropped - leading),
+                "sessions_used": int(len(rets))}
+    if len(rets) < block + 5:
+        return {"available": False, "settings": settings}
+    note = "Resampled history of this fund's own daily returns. Not a forecast and not a probability of future returns."
+    if settings["dropped_inside_sample"]:
+        note += (f" {settings['dropped_inside_sample']} missing day(s) inside the sample were dropped, "
+                 "which joins the days on either side of each gap.")
     return {
         "available": True,
         "as_of": pd.Timestamp(dates[-1]).strftime("%Y-%m-%d"),
-        "paths": out,
-        "note": "Resampled history of this fund's own daily returns. Not a forecast and not a probability of future returns.",
+        "paths": _fan_bands(rets, n_boot, block, seed),
+        "settings": settings,
+        "note": note,
     }
+
+
+def block_sensitivity(fund_returns: np.ndarray, blocks: tuple[int, ...] = (5, 21, 63), *, n_boot: int | None = None,
+                      seed: int = FAN_SEED) -> dict:
+    """Fan-chart bands for several block lengths side by side (same seed and draws)."""
+    rets = np.asarray(fund_returns, dtype=float)
+    rets = rets[np.isfinite(rets)]
+    n_boot = _fan_n_boot(n_boot)
+    rows = {}
+    for b in blocks:
+        if len(rets) < b + 5:
+            rows[str(b)] = None
+            continue
+        rows[str(b)] = _fan_bands(rets, n_boot, int(b), seed)
+    spread = {}
+    for h in FAN_HORIZONS:
+        p50 = [r[h]["p50"] for r in rows.values() if r]
+        spread[h] = round(max(p50) - min(p50), 4) if p50 else None
+    return {"blocks": list(blocks), "bands": rows, "p50_spread": spread, "n_boot": n_boot, "seed": seed,
+            "note": "Short blocks break up volatility clusters; long blocks keep them. Wide gaps mean the bands depend on that choice."}
+
+
+def fan_chart_stability(fund_returns: np.ndarray, seeds=(0, 1, 2, 3, 4), *, n_boot: int | None = None,
+                        block: int = FAN_BLOCK) -> dict:
+    """How much p10, p50 and p90 move across seeds. Small ranges mean enough draws."""
+    rets = np.asarray(fund_returns, dtype=float)
+    rets = rets[np.isfinite(rets)]
+    n_boot = _fan_n_boot(n_boot)
+    runs = [_fan_bands(rets, n_boot, block, int(s)) for s in seeds]
+    out = {}
+    for h in FAN_HORIZONS:
+        out[h] = {q: {"min": min(r[h][q] for r in runs), "max": max(r[h][q] for r in runs),
+                      "range": round(max(r[h][q] for r in runs) - min(r[h][q] for r in runs), 4)}
+                  for q in ("p10", "p50", "p90")}
+    return {"seeds": list(seeds), "n_boot": n_boot, "block": block, "by_horizon": out}
 
 
 def scarcity_upper_bound(raw_targets: np.ndarray, limited_weights: np.ndarray, fund_returns: np.ndarray,

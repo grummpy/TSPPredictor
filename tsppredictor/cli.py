@@ -43,16 +43,43 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     handler never approves, so only the dashboard itself can press the button.
     """
 
+    ROUTES = ("/api/profile/acknowledge", "/api/profile/accept-one", "/api/profile/keep")
+    MAX_BODY = 8192
+
+    def _json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > self.MAX_BODY:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def do_POST(self):  # noqa: N802 - http.server naming
-        if self.path.split("?")[0] != "/api/profile/acknowledge":
+        route = self.path.split("?")[0]
+        if route not in self.ROUTES:
             self.send_error(404)
             return
         if self.headers.get("X-TSP-Local") != "1":
             self.send_error(403, "missing X-TSP-Local header")
             return
-        from tsppredictor.connectors.profiling import acknowledge_flags
+        from tsppredictor.connectors import profiling
 
-        body = json.dumps(acknowledge_flags()).encode()
+        payload = self._json_body()
+        reason = str(payload.get("reason") or "")[:500]
+        if route == "/api/profile/acknowledge":
+            result = profiling.acknowledge_flags(reason=reason) if reason else profiling.acknowledge_flags()
+        else:
+            fund, flag = str(payload.get("fund") or ""), str(payload.get("flag") or "")
+            if not fund or not flag or not reason:
+                self.send_error(400, "fund, flag and reason are required")
+                return
+            if route == "/api/profile/accept-one":
+                result = profiling.accept_one_flag(None, fund, flag, reason)
+            else:
+                result = profiling.keep_flag(None, fund, flag, reason)
+        body = json.dumps(result).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -499,11 +526,126 @@ def _core_prices():
 
 
 @profile_app.command("acknowledge")
-def profile_acknowledge() -> None:
+def profile_acknowledge(reason: str = typer.Option("", "--reason", help="Why the flags are understood (logged).")) -> None:
     """Make the latest saved profile the baseline so current flags clear on the next build."""
     from tsppredictor.connectors.profiling import acknowledge_flags
 
-    typer.echo(json.dumps(acknowledge_flags(), indent=2))
+    typer.echo(json.dumps(acknowledge_flags(reason=reason), indent=2))
+
+
+# --- Nov 29 2026 idea pack ------------------------------------------------
+
+@profile_app.command("accept")
+def profile_accept(fund: str = typer.Argument(...), flag: str = typer.Argument(...),
+                   reason: str = typer.Option(..., "--reason")) -> None:
+    """Accept one fund's flag; the other flags stay."""
+    from tsppredictor.connectors.profiling import accept_one_flag
+
+    result = accept_one_flag(None, fund, flag, reason)
+    typer.echo(json.dumps(result, indent=2))
+    if not result.get("accepted"):
+        raise typer.Exit(code=1)
+
+
+@profile_app.command("age")
+def profile_age(stale_days: int = typer.Option(90)) -> None:
+    """How old the price-profile baseline is, with a refresh hint when stale."""
+    from tsppredictor.connectors.profiling import baseline_age
+
+    typer.echo(json.dumps(baseline_age(data_as_of=_core_prices().index.max().strftime("%Y-%m-%d"), stale_days=stale_days), indent=2))
+
+
+@profile_app.command("log")
+def profile_log() -> None:
+    """Every acknowledgment with time, scope, flags cleared and reason."""
+    from tsppredictor.connectors.profiling import acknowledge_log
+
+    for row in acknowledge_log():
+        typer.echo(f"{row.get('at')}  {row.get('scope')}  {','.join(row.get('cleared', [])) or '-'}  {row.get('reason') or ''}")
+
+
+@profile_app.command("thresholds")
+def profile_thresholds(save: bool = typer.Option(False, "--save", help="Write profile_thresholds.json next to the baseline.")) -> None:
+    """Suggested per-fund volatility-shift thresholds from each fund's own history."""
+    from tsppredictor.connectors.profiling import fund_thresholds, save_thresholds
+    from tsppredictor.paths import cache_dir
+
+    suggested = fund_thresholds(_core_prices())
+    typer.echo(json.dumps(suggested, indent=2))
+    if save:
+        typer.echo(str(save_thresholds(cache_dir() / "price_profile.json", {k: v["threshold"] for k, v in suggested.items()})))
+
+
+@profile_app.command("diff")
+def profile_diff_cmd() -> None:
+    """Fund-by-fund differences between the last two saved profiles."""
+    from tsppredictor.connectors.profiling import profile_diff, profile_history
+
+    history = profile_history(2)
+    if len(history) < 2:
+        typer.echo("Need two saved profiles; run tsp build twice.")
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(profile_diff(history[0], history[1]), indent=2))
+
+
+@lab_app.command("connectors")
+def lab_connectors() -> None:
+    """Which Nov 29 optional libraries are installed."""
+    from tsppredictor.connectors.nov29 import status
+
+    for name, ok in status().items():
+        typer.echo(f"{name:14s} {'installed' if ok else 'not installed'}")
+
+
+@lab_app.command("bootstrap-check")
+def lab_bootstrap_check(fund: str = typer.Option("C"), n_boot: int = typer.Option(1000, "--n-boot")) -> None:
+    """Compare fan_chart()'s moving-block bootstrap with a stationary bootstrap (arch when installed)."""
+    from tsppredictor.connectors.nov29 import arch_check
+
+    typer.echo(json.dumps(arch_check(_core_prices()[fund].pct_change().to_numpy(dtype=float), n_boot=n_boot), indent=2))
+
+
+@lab_app.command("season-tests")
+def lab_season_tests() -> None:
+    """Nov–Apr versus May–Oct tests per fund (pingouin when installed, else scipy)."""
+    from tsppredictor.connectors.nov29 import seasonality_tests
+
+    for row in seasonality_tests(_core_prices())["rows"]:
+        typer.echo(row["plain"])
+
+
+@lab_app.command("book")
+def lab_book(out: Path = typer.Option(Path("tsp-study-book"), "--out")) -> None:
+    """Write a Jupyter Book source folder from the built studies (build it with jupyter-book)."""
+    from tsppredictor.connectors.nov29 import jupyter_book
+
+    typer.echo(json.dumps(jupyter_book(dist_dir(), out), indent=2))
+
+
+@lab_app.command("strip")
+def lab_strip(folder: Path = typer.Argument(Path("."))) -> None:
+    """Strip outputs from every notebook under a folder (native nbstripout)."""
+    from tsppredictor.connectors.nov29 import strip_folder
+
+    for path in strip_folder(folder):
+        typer.echo(f"stripped {path}")
+
+
+@lab_app.command("fan")
+def lab_fan(fund: str = typer.Option("C"), n_boot: int = typer.Option(2000, "--n-boot"), block: int = typer.Option(21),
+            seed: int = typer.Option(0), stability: bool = typer.Option(False, help="Also show p10/p50/p90 range across 5 seeds."),
+            blocks: bool = typer.Option(False, help="Also compare block lengths 5, 21 and 63.")) -> None:
+    """Reproduce This Chart: rebuild a fan chart from seed, draws and block length."""
+    from tsppredictor.studies import block_sensitivity, fan_chart, fan_chart_stability
+
+    prices = _core_prices()
+    rets = prices[fund].pct_change().to_numpy(dtype=float)
+    out = {"fan": fan_chart(rets, prices.index, n_boot=n_boot, seed=seed, block=block)}
+    if stability:
+        out["stability"] = fan_chart_stability(rets, n_boot=n_boot, block=block)
+    if blocks:
+        out["blocks"] = block_sensitivity(rets, n_boot=n_boot, seed=seed)
+    typer.echo(json.dumps(out, indent=2))
 
 
 @profile_app.command("history")
