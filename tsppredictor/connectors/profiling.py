@@ -63,11 +63,18 @@ def history_digest(prices: pd.DataFrame, keep_last: int = DIGEST_KEEP_LAST, rows
 
 
 def _fund_profile(series: pd.Series) -> dict:
-    series = pd.to_numeric(series, errors="coerce").dropna()
+    raw = pd.to_numeric(series, errors="coerce")
+    # Nov 29: gaps inside the history (not leading rows before the fund existed) and non-positive prices.
+    present = raw.notna()
+    inner = raw[present.idxmax():] if present.any() else raw.iloc[0:0]
+    nan_gaps = int(inner.isna().sum())
+    series = raw.dropna()
+    nonpositive = int((series <= 0).sum())
     rets = series.pct_change().dropna()
     return {"count": int(series.size), "last": float(series.iloc[-1]) if series.size else None,
             "ret_mean": float(rets.mean()) if rets.size else None,
-            "ret_std": float(rets.std(ddof=1)) if rets.size > 1 else None}
+            "ret_std": float(rets.std(ddof=1)) if rets.size > 1 else None,
+            "nan_gaps": nan_gaps, "nonpositive": nonpositive}
 
 
 def profile(prices: pd.DataFrame) -> dict:
@@ -87,15 +94,21 @@ def l_fund_profile(l_frame: pd.DataFrame | None) -> dict:
             if str(col).startswith("L") and pd.to_numeric(l_frame[col], errors="coerce").notna().any()}
 
 
-def compare(previous: dict, current: dict, *, volatility_ratio: float = VOLATILITY_RATIO) -> list[dict]:
-    """Flags: fewer rows than before, or a return std at least ``volatility_ratio`` times higher or lower."""
-    if volatility_ratio <= 1:
-        raise ValueError("volatility_ratio must be greater than 1")
+def compare(previous: dict, current: dict, *, volatility_ratio: float | dict = VOLATILITY_RATIO) -> list[dict]:
+    """Flags: fewer rows than before, a return std at least ``volatility_ratio`` times higher or lower,
+    and (Nov 29) new NaN gaps or non-positive prices. ``volatility_ratio`` may be a dict per fund."""
+    per_fund = volatility_ratio if isinstance(volatility_ratio, dict) else {}
+    default = VOLATILITY_RATIO if isinstance(volatility_ratio, dict) else volatility_ratio
+    for value in [default, *per_fund.values()]:
+        if value <= 1:
+            raise ValueError("volatility_ratio must be greater than 1")
     flags = []
     for fund, now in current.items():
         before = previous.get(fund)
         if not before or not isinstance(now, dict) or "count" not in now:
             continue
+        flags += _gap_flags_for(fund, before, now)
+        volatility_ratio = float(per_fund.get(fund, default))
         if now["count"] < before["count"]:
             flags.append({"fund": fund, "flag": "rows_decreased", "before": before["count"], "now": now["count"]})
         if before.get("ret_std") and now.get("ret_std"):
@@ -105,6 +118,74 @@ def compare(previous: dict, current: dict, *, volatility_ratio: float = VOLATILI
                               "now": now["ret_std"], "ratio": round(float(ratio), 4),
                               "threshold": volatility_ratio})
     return flags
+
+
+def _gap_flags_for(fund: str, before: dict, now: dict) -> list[dict]:
+    out = []
+    for key, flag in (("nan_gaps", "new_nan_gaps"), ("nonpositive", "nonpositive_prices")):
+        if key not in before:
+            continue  # baselines written before Nov 29 have no gap counts; don't flag old gaps as new
+        was, is_now = int(before.get(key) or 0), int(now.get(key) or 0)
+        if is_now > was:
+            out.append({"fund": fund, "flag": flag, "before": was, "now": is_now})
+    return out
+
+
+def gap_flags(previous: dict, prices: pd.DataFrame) -> list[dict]:
+    """New NaN gaps and non-positive prices since the baseline ``previous``."""
+    flags = []
+    for fund in FUNDS:
+        if fund in prices.columns and isinstance((previous or {}).get(fund), dict):
+            flags += _gap_flags_for(fund, previous[fund], _fund_profile(prices[fund]))
+    return flags
+
+
+def fund_thresholds(prices: pd.DataFrame, *, window: int = 252, quantile: float = 0.95,
+                    floor: float = VOLATILITY_RATIO, cap: float = 4.0) -> dict:
+    """Suggested volatility-shift thresholds per fund from its own history.
+
+    For each fund, the ratio between rolling one-year return std and the full-history std is computed
+    in both directions; the threshold is that ratio's ``quantile``, kept between ``floor`` and ``cap``.
+    A jumpy fund (G) gets a wider threshold; nothing is lowered below the shared default.
+    """
+    out = {}
+    for fund in FUNDS:
+        if fund not in prices.columns:
+            continue
+        rets = pd.to_numeric(prices[fund], errors="coerce").dropna().pct_change().dropna()
+        if len(rets) < window * 2:
+            out[fund] = {"threshold": floor, "basis": "too little history; using the shared default"}
+            continue
+        full = float(rets.std(ddof=1))
+        rolling = rets.rolling(window).std(ddof=1).dropna()
+        rolling = rolling[rolling > 0]
+        if not full or rolling.empty:
+            out[fund] = {"threshold": floor, "basis": "flat history; using the shared default"}
+            continue
+        ratio = np.exp(np.abs(np.log(rolling.to_numpy() / full)))
+        value = float(min(cap, max(floor, np.quantile(ratio, quantile))))
+        out[fund] = {"threshold": round(value, 3), "basis": f"p{int(quantile * 100)} of rolling {window}-session std ratio"}
+    return out
+
+
+def load_thresholds(store: Path) -> dict:
+    """Optional ``profile_thresholds.json`` next to the baseline: {"G": 2.5, ...}. Missing means shared default."""
+    path = store.parent / "profile_thresholds.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {str(k): float(v) for k, v in data.items() if isinstance(v, int | float) and float(v) > 1}
+
+
+def save_thresholds(store: Path, thresholds: dict) -> Path:
+    clean = {str(k): round(float(v), 3) for k, v in thresholds.items() if float(v) > 1}
+    path = store.parent / "profile_thresholds.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, json.dumps(clean, indent=2, sort_keys=True))
+    return path
 
 
 def restatement_flags(baseline: dict, prices: pd.DataFrame) -> list[dict]:
@@ -134,6 +215,10 @@ def explain_flag(flag: dict) -> str:
         direction = "higher" if ratio > 1 else "lower"
         times = ratio if ratio > 1 else 1 / ratio
         return f"{fund} daily-return volatility is {times:.2f} times {direction} than in the acknowledged profile."
+    if kind == "new_nan_gaps":
+        return f"The {fund} price history now has {flag['now']} missing day(s) inside it, up from {flag['before']}."
+    if kind == "nonpositive_prices":
+        return f"The {fund} price history has {flag['now']} zero or negative price(s); prices should always be positive."
     if kind == "history_restated":
         return f"Older prices changed in place since the acknowledged profile ({flag.get('detail', 'digest differs')})."
     return f"{fund}: {kind}."
@@ -175,7 +260,39 @@ def profile_history(n: int = KEEP, store: Path | None = None) -> list[dict]:
     return out
 
 
-def acknowledge_flags(store: Path | None = None) -> dict:
+def _now_iso() -> str:
+    import datetime as _dt
+
+    return _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat()
+
+
+def _ack_log_path(store: Path) -> Path:
+    return store.parent / "profile_acks.jsonl"
+
+
+def _log_ack(store: Path, entry: dict) -> None:
+    path = _ack_log_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": _now_iso(), **entry}, sort_keys=True) + "\n")
+
+
+def acknowledge_log(store: Path | None = None) -> list[dict]:
+    """Every acknowledgment, oldest first: time, scope, flags cleared and reason."""
+    store = store or (cache_dir() / "price_profile.json")
+    path = _ack_log_path(store)
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def acknowledge_flags(store: Path | None = None, reason: str = "") -> dict:
     """Make the latest saved profile the new baseline so current flags clear."""
     store = store or (cache_dir() / "price_profile.json")
     history = profile_history(1, store)
@@ -183,9 +300,106 @@ def acknowledge_flags(store: Path | None = None) -> dict:
         return {"acknowledged": False, "reason": "no saved profile yet; run tsp build"}
     latest = {k: v for k, v in history[-1].items() if k != "_file"}
     baseline = {**latest.get("funds", {}), **latest.get("l_funds", {}), "_digest": latest.get("digest"),
-                "_data_as_of": latest.get("data_as_of")}
+                "_data_as_of": latest.get("data_as_of"), "_set_at": _now_iso()}
     _atomic_write(store, json.dumps(baseline, indent=2, sort_keys=True))
-    return {"acknowledged": True, "baseline_data_as_of": latest.get("data_as_of"), "cleared": len(latest.get("flags", []))}
+    flags = latest.get("flags", [])
+    _log_ack(store, {"scope": "all", "cleared": [f"{f.get('fund')}:{f.get('flag')}" for f in flags],
+                     "reason": str(reason)[:500], "baseline_data_as_of": latest.get("data_as_of")})
+    return {"acknowledged": True, "baseline_data_as_of": latest.get("data_as_of"), "cleared": len(flags)}
+
+
+def accept_one_flag(store: Path | None, fund: str, flag: str, reason: str = "") -> dict:
+    """Accept one fund's flag: only that fund's baseline entry (or the digest, for a restatement) moves.
+
+    Other flags stay. Every acceptance is written to the acknowledgment log with its reason.
+    """
+    store = store or (cache_dir() / "price_profile.json")
+    if not store.exists():
+        return {"accepted": False, "reason": "no baseline yet; run tsp build"}
+    history = profile_history(1, store)
+    if not history:
+        return {"accepted": False, "reason": "no saved profile yet; run tsp build"}
+    latest = history[-1]
+    flags = latest.get("flags", [])
+    match = [f for f in flags if f.get("fund") == fund and f.get("flag") == flag]
+    if not match:
+        return {"accepted": False, "reason": f"no current {flag} flag for {fund}"}
+    baseline = json.loads(store.read_text(encoding="utf-8"))
+    if flag == "history_restated":
+        baseline["_digest"] = latest.get("digest")
+    else:
+        entry = latest.get("funds", {}).get(fund) or latest.get("l_funds", {}).get(fund)
+        if entry is None:
+            return {"accepted": False, "reason": f"{fund} is not in the latest profile"}
+        baseline[fund] = entry
+    baseline["_set_at"] = _now_iso()
+    _atomic_write(store, json.dumps(baseline, indent=2, sort_keys=True))
+    _log_ack(store, {"scope": "one", "cleared": [f"{fund}:{flag}"], "reason": str(reason)[:500],
+                     "baseline_data_as_of": baseline.get("_data_as_of")})
+    remaining = [f for f in flags if f not in match]
+    return {"accepted": True, "fund": fund, "flag": flag, "remaining": len(remaining)}
+
+
+def keep_flag(store: Path | None, fund: str, flag: str, note: str = "") -> dict:
+    """Keep a flag in place and save a note about it. The baseline does not move."""
+    store = store or (cache_dir() / "price_profile.json")
+    _log_ack(store, {"scope": "keep", "cleared": [], "kept": f"{fund}:{flag}", "reason": str(note)[:500]})
+    return {"kept": True, "fund": fund, "flag": flag}
+
+
+def baseline_age(store: Path | None = None, *, data_as_of: str | None = None, stale_days: int = 90) -> dict:
+    """Days (and data days) since the price-profile baseline was set, with a refresh hint when stale."""
+    import datetime as _dt
+
+    store = store or (cache_dir() / "price_profile.json")
+    if not store.exists():
+        return {"exists": False}
+    try:
+        baseline = json.loads(store.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"exists": True, "readable": False}
+    set_at = baseline.get("_set_at")
+    if set_at:
+        when = _dt.datetime.fromisoformat(set_at)
+    else:
+        when = _dt.datetime.fromtimestamp(store.stat().st_mtime, _dt.UTC)
+    now = _dt.datetime.now(_dt.UTC)
+    days = max(0, (now - when).days)
+    base_data = baseline.get("_data_as_of")
+    data_days = None
+    if base_data and data_as_of:
+        data_days = int((pd.Timestamp(data_as_of) - pd.Timestamp(base_data)).days)
+    stale = days >= stale_days or (data_days is not None and data_days >= stale_days)
+    out = {"exists": True, "readable": True, "set_at": when.replace(microsecond=0).isoformat(),
+           "set_at_source": "recorded" if set_at else "file time", "days": days,
+           "baseline_data_as_of": base_data, "data_days": data_days, "stale": stale, "stale_days": stale_days}
+    if stale:
+        out["hint"] = (f"The baseline is {max(days, data_days or 0)} days old. If the recent flags are understood, "
+                       "refresh it with `tsp profile acknowledge --reason ...`.")
+    return out
+
+
+def profile_diff(a: dict, b: dict) -> list[dict]:
+    """Fund-by-fund differences between two saved price profiles (records from profile_history)."""
+    fa = {**(a.get("funds") or {}), **(a.get("l_funds") or {})}
+    fb = {**(b.get("funds") or {}), **(b.get("l_funds") or {})}
+    rows = []
+    for fund in sorted(set(fa) | set(fb)):
+        x, y = fa.get(fund), fb.get(fund)
+        if x is None or y is None:
+            rows.append({"fund": fund, "change": "added" if x is None else "removed"})
+            continue
+        row = {"fund": fund}
+        for key in ("count", "last", "ret_mean", "ret_std", "nan_gaps", "nonpositive"):
+            if x.get(key) is None and y.get(key) is None:
+                continue
+            row[key] = {"a": x.get(key), "b": y.get(key)}
+            if isinstance(x.get(key), int | float) and isinstance(y.get(key), int | float):
+                row[key]["delta"] = round(float(y[key]) - float(x[key]), 10)
+        if x.get("ret_std") and y.get("ret_std"):
+            row["std_ratio"] = round(float(y["ret_std"]) / float(x["ret_std"]), 4)
+        rows.append(row)
+    return rows
 
 
 def baseline_sha256(store: Path) -> str | None:
@@ -200,16 +414,19 @@ def profile_snapshot(prices: pd.DataFrame, store: Path | None = None, *, l_frame
     digest = history_digest(prices)
     previous = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {}
     first = not previous
-    flags = [] if first else compare(previous, {**current, **l_current}) + restatement_flags(previous, prices)
+    thresholds = load_thresholds(store)
+    ratio = {**{f: VOLATILITY_RATIO for f in thresholds}, **thresholds} if thresholds else VOLATILITY_RATIO
+    flags = [] if first else compare(previous, {**current, **l_current}, volatility_ratio=ratio) + restatement_flags(previous, prices)
     if first:
         # First build: the profile becomes the baseline. Later builds compare against it.
-        _atomic_write(store, json.dumps({**current, **l_current, "_digest": digest, "_data_as_of": data_as_of},
-                                        indent=2, sort_keys=True))
+        _atomic_write(store, json.dumps({**current, **l_current, "_digest": digest, "_data_as_of": data_as_of,
+                                         "_set_at": _now_iso()}, indent=2, sort_keys=True))
     record = {"data_as_of": data_as_of, "funds": current, "l_funds": l_current, "digest": digest, "flags": flags}
     _save_history(store, record)
     result = {"kind": "price_profile", "funds": current, "l_funds": l_current, "flags": flags,
               "explanations": [explain_flag(f) for f in flags], "baseline_sha256": baseline_sha256(store),
-              "baseline_data_as_of": (previous or {}).get("_data_as_of", data_as_of), "whylogs": False}
+              "baseline_data_as_of": (previous or {}).get("_data_as_of", data_as_of), "whylogs": False,
+              "baseline_age": baseline_age(store, data_as_of=data_as_of), "thresholds": thresholds or None}
     try:
         import whylogs as why
     except ImportError:

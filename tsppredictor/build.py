@@ -620,6 +620,9 @@ def _primary_detail(dates, prices, features, labels, excess, oos_i, ml, ensemble
     c_rets = prices["C"].pct_change().to_numpy(dtype=float)
     c_rets[:oos_i] = np.nan
     missed = missed_best_days(c_rets, path["weights"]) if path is not None else {"rows": []}
+    from tsppredictor.studies import best_days_table
+
+    best_days = best_days_table(c_rets, path["weights"], dates) if path is not None else None
     regimes = rule_regime_labels(features)
     current_regime = str(regimes.iloc[last])
     duration = 1
@@ -750,6 +753,7 @@ def _primary_detail(dates, prices, features, labels, excess, oos_i, ml, ensemble
         "lag": lag,
         "scarcity": scarcity_upper_bound(ens_targets, path["weights"], c_rets) if path is not None else {"available": False},
         "fan": fan_chart(prices[fund].pct_change().to_numpy(dtype=float), dates),
+        "best_days": best_days,
     }
 
 
@@ -1007,6 +1011,8 @@ def run_build() -> dict:
             "l_funds_profiled": sorted(price_profile["l_funds"]),
             "whylogs": price_profile["whylogs"],
             "whylogs_reason": price_profile.get("whylogs_reason"),
+            "baseline_age": price_profile.get("baseline_age"),
+            "thresholds": price_profile.get("thresholds"),
         },
         "engine": engine_report(),
         "elapsed_seconds": round(time.perf_counter() - started, 1),
@@ -1042,6 +1048,7 @@ def run_build() -> dict:
         "cost": detail["cost"],
         "missed": detail["missed"],
         "fan": detail["fan"],
+        "best_days": detail["best_days"],
         "scarcity": detail["scarcity"],
         "hypothetical_balance": 100000,
     }
@@ -1148,6 +1155,11 @@ def run_build() -> dict:
     from tsppredictor.connectors.profiling import profile_history
 
     write_addon_pages(dist, meta=meta, history=profile_history(), prices=prices, spikes=spikes, monthly=snap.monthly)
+    from tsppredictor.addons_nov29 import write_nov29_pages
+
+    write_nov29_pages(dist, prices=prices, today={**today, "data_as_of": as_of},
+                      report={"events": events, "gpr": spikes, "seasonality": seasons},
+                      seasons=seasons, harbor=harbor, history=profile_history())
     from tsppredictor.connectors.tracking import log_run
     from tsppredictor.provenance import stamp_outputs, write_provenance_badge
 
