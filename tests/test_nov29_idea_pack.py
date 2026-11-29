@@ -293,6 +293,7 @@ def test_build_writes_nov29_pages(built):
     today = json.loads((dist / "data" / "today.json").read_text())
     assert today["fan"]["settings"]["n_boot"] >= 2000 and "dropped_non_finite" in today["fan"]["settings"]
     assert "weighted_missed_return" in today["missed"]["rows"][0]
-    assert today["price_profile"]["baseline_age"]["exists"] is True
+    meta = json.loads((dist / "data" / "meta.json").read_text())
+    assert meta["price_profile"]["baseline_age"]["exists"] is True
     assert json.loads((dist / "data" / "nov29-reproduce.json").read_text())["matches"] is True
     assert 'href="addons/fan-lab.html"' in (dist / "index.html").read_text()
