@@ -42,6 +42,23 @@ def main() -> None:
     """Educational TSP decision support. Not financial advice."""
 
 
+@app.command("research-lab")
+def research_lab(
+    fixture: Path = typer.Argument(..., exists=True, readable=True, dir_okay=False),
+    item: int = typer.Option(0, "--item", help="Run a specific offline item. Omit to render lab HTML."),
+) -> None:
+    """Open a reviewed offline research fixture. Never loads accounts or writes live data."""
+    from tsppredictor.daily_lab import entry
+
+    args = ["run", str(item), str(fixture)] if item else ["preview", str(fixture)]
+    try:
+        code = entry(args)
+    except SystemExit as exc:
+        raise typer.Exit(code=exc.code) from exc
+    if code:
+        raise typer.Exit(code=code)
+
+
 @app.command()
 def version() -> None:
     """Print the package version."""
