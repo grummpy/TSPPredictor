@@ -163,3 +163,24 @@ Events belong in `data/snapshot/events.csv` with a unique `event_id`, a `categor
 ## UI reference
 
 The component sheet used for color, badges, the gauge, and the explanation card is `docs/ui-art-reference.jpg`. The transfer meter in the app shows two unrestricted transfers and then G-only. It does not show a six-transfer budget.
+
+## Offline research lab
+
+The research lab is separate from the forecast dashboard. It uses selected
+local public-source captures or fictional data, never connects to accounts or
+data providers, and does not alter the scoring engine or add a trade workflow.
+
+```bash
+tsp research-lab tests/fixtures/daily_lab/workbench.json > research.html
+tsp research-lab tests/fixtures/daily_lab/workbench.json --item 175
+python -m tsppredictor.daily_lab --help
+```
+
+Open `research.html` in a browser to see the script-free witness cards and
+charts. The fixture covers vintage-safe replay, series lineage, return units,
+and isolated provider payload adapters. The educational snapshot store
+requires an explicit folder and is not wired to the production dashboard.
+The file-selection witness does not enumerate, copy, or export notes.
+Arrow and Pandera use optional locally installed libraries. Embedded chart
+data and the static Quarto handoff do not require remote scripts; third-party
+rendering and credentials are not invoked by the lab.
