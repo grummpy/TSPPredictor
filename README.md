@@ -25,6 +25,35 @@ Open the address the server prints. It listens on 127.0.0.1 only.
 
 ## Local dashboard
 
+The **Fund reflection** is the first card on **Today**. It compares keeping an
+allocation, using G as a stability reference, and reviewing market exposure. It
+reports actual TSP share-price returns over 5 and 21 completed sessions. An
+expandable table compares actual monthly index and fund returns published by TSP.
+Neither table is an intraday quote feed.
+Historical frequencies use consecutive non-overlapping 21-session windows
+against G, require at least 40 complete comparisons, and use only comparable
+post-benchmark-change history for I. These frequencies are not forecasts or odds
+that a transfer will help. The research model details are collapsed separately.
+
+Prices are marked historical if they are more than four Eastern calendar days
+old; the screen rechecks that age when opened. For market freshness, refresh
+the official TSP data with `tsp update` before building. Official release
+headlines are optional:
+
+```bash
+tsp reflection-news  # explicit Federal Reserve and BLS RSS fetch, no API key
+tsp build            # offline; includes eligible cached headlines on Today
+```
+
+Headline topics are mapped to plausible fund exposures, not bullish/bearish
+scores. The app names the source and publication date, does not treat headlines
+as a market reaction, and never feeds them to the model. Failed fetches retain
+the last valid local cache. Retrievals expire after 48 hours and headlines
+expire after 21 days; missing or expired news never implies neutral markets.
+News is printed as display context only; to reproduce identical HTML, preserve
+the input news cache and take account of the build clock. Technical backtests
+and purchase/transfer decisions remain separate.
+
 The **History lab** separates factual, bundled TSP.gov monthly fund returns from the experimental model backtests. It opens to the trailing 120 completed calendar months, lets you choose a fund and month range, and can display either the official monthly return or compounded wealth for the selected range. Newer funds retain explicit missing months and their first available month rather than treating absent history as a zero return.
 
 The **Scoreboard** only shows historical out-of-sample backtests. Its daily/monthly and lag selectors switch to the corresponding stored curve and disclose the associated horizon; daily lag is stated in daily sessions, while monthly lag is stated in monthly rows. Those curves are not forecasts or recommendations.

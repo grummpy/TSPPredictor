@@ -1,0 +1,83 @@
+<article class="card reflection-card" aria-labelledby="reflection-title">
+  <h2 id="reflection-title">Fund reflection</h2>
+  <p id="reflection-freshness" class="reflection-state {{ reflection.state }}"
+     data-market-date="{{ reflection.as_of or '' }}" data-max-age="{{ reflection.price_age_days }}">
+    {% if reflection.state == "stale" %}Historical only: share prices are stale.
+    {% elif reflection.state == "recent" %}Recent snapshot, not live.
+    {% else %}No usable share-price snapshot.
+    {% endif %}
+    {% if reflection.as_of %}Prices through {{ reflection.as_of }}.{% endif %}
+  </p>
+  <p><strong>No validated odds for a transfer today.</strong> Compare what happened, what could matter next, and the trade-off between stability and market exposure. Recent returns and headlines do not tell you what to buy or sell.</p>
+  <div class="reflection-choices">
+    <div><h3>Keep your current mix</h3><p>Preserves your plan and avoids using a transfer. You remain exposed to the funds you already hold.</p></div>
+    <div><h3>Compare G for stability</h3><p>G is designed to preserve principal. It can lag an equity recovery, and inflation can reduce its purchasing power.</p></div>
+    <div><h3>Compare other exposure</h3><p>Stocks and bonds can provide different growth and income opportunities; they can also lose value.</p></div>
+  </div>
+  <p class="muted">Before reviewing a change, check how soon you need the money, how much of a decline you could tolerate, and whether it fits your written allocation plan. <a class="citation" href="{{ reflection.rules_source }}">Official transfer rules</a>. This page never places trades.</p>
+  <h3>What each TSP fund did</h3>
+  <p class="muted">These are actual TSP share-price changes over completed TSP sessions, not intraday index quotes. Official fund prices can differ from the benchmarks. Missing figures are not zero.</p>
+  <div class="reflection-table-wrap" tabindex="0" role="region" aria-label="Scrollable fund comparison">
+    <table class="reflection-table">
+      <caption>Actual fund moves and historical 21-session outcomes</caption>
+      <thead><tr><th scope="col">Fund and exposure</th><th scope="col">5 sessions</th><th scope="col">21 sessions</th><th scope="col">21 sessions vs G</th><th scope="col">Historical windows beating G</th></tr></thead>
+      <tbody>
+      {% for row in reflection.funds %}
+        <tr>
+          <th scope="row"><span class="badge {{ row.fund }}">{{ row.fund }}</span> {{ row.exposure }}<br><small>{{ row.benchmark }}</small></th>
+          <td>{{ "%+.2f%%"|format(row.five * 100) if row.five is not none else "Unavailable" }}</td>
+          <td>{{ "%+.2f%%"|format(row.twenty_one * 100) if row.twenty_one is not none else "Unavailable" }}</td>
+          <td>{{ "%+.2f pp"|format(row.relative * 100) if row.relative is not none else ("Baseline" if row.fund == "G" else "Unavailable") }}</td>
+          <td>
+            {% if not row.history %}Baseline
+            {% elif row.history.rate is none %}Too few windows ({{ row.history.windows }})
+            {% else %}{{ row.history.wins }} of {{ row.history.windows }} ({{ "%.0f%%"|format(row.history.rate * 100) }}){% if row.history.ties %}; {{ row.history.ties }} ties{% endif %}
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">Historical frequencies are descriptive, not forecasts or individualized odds. Windows are consecutive non-overlapping 21-session returns with complete prices; at least {{ reflection.min_windows }} are required to display a rate. I uses only the post-2024 benchmark period. <a class="citation" href="{{ reflection.price_source }}">Official share prices</a> · <a class="citation" href="{{ reflection.fund_source }}">Official fund descriptions</a> · <a class="citation" href="{{ reflection.i_source }}">I Fund benchmark change</a></p>
+  <details><summary>Fund risks and historical date ranges</summary>
+    {% for row in reflection.funds %}
+      <p><strong>{{ row.fund }}</strong>: {{ row.risk }}{% if row.first_window_anchor and row.last_window_end %} Historical window anchors: {{ row.first_window_anchor }} through {{ row.last_window_end }}.{% endif %}</p>
+    {% endfor %}
+  </details>
+  <details>
+    <summary>How the stock and bond benchmarks compare {% if reflection.benchmarks %}({{ reflection.benchmarks.month }}){% endif %}</summary>
+    {% if reflection.benchmarks %}
+    <p>Actual monthly fund and index returns published by TSP for {{ reflection.benchmarks.month }}. These are not intraday or latest market quotes. G uses special Treasuries, not a stock or bond index in this comparison.</p>
+    <div class="reflection-table-wrap" tabindex="0" role="region" aria-label="Scrollable benchmark comparison">
+      <table class="reflection-table">
+        <caption>TSP-published monthly fund and benchmark returns</caption>
+        <thead><tr><th scope="col">Benchmark</th><th scope="col">Index</th><th scope="col">TSP fund</th></tr></thead>
+        <tbody>{% for row in reflection.benchmarks.rows %}
+          <tr><th scope="row">{{ row.label }}</th><td>{{ "%+.2f%%"|format(row.index_pct) }}</td><td>{{ row.fund }} {{ "%+.2f%%"|format(row.fund_pct) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    {% else %}<p>No aligned completed-month benchmark returns in this snapshot.</p>{% endif %}
+    <p class="muted">Research model volatility uses cached Cboe VIX if present, or a calculation from C Fund prices. VIX is not a fund return, and neither input is a current index quote. <a class="citation" href="{{ reflection.monthly_source }}">Official monthly returns</a>.</p>
+  </details>
+  <h3>News that could matter</h3>
+  <p class="muted">Official release headlines are mapped to possible channels, not scored as buy/sell signals. No impact direction or causal link is assumed. The releases below may be newer than the market snapshot and never enter the model.</p>
+  {% for feed in reflection.news.feeds %}<p class="reflection-feed muted" data-retrieved="{{ feed.retrieved_at or '' }}"><a class="citation" href="{{ feed.url }}">{{ feed.name }}</a>: <span>{{ feed.state }}</span>{% if feed.retrieved_at %} · {{ feed.retrieved_at }}{% endif %}</p>{% endfor %}
+  {% if reflection.news.rows %}
+    <ul class="reflection-news">
+    {% for item in reflection.news.rows %}
+      <li data-published="{{ item.published_at }}" data-publisher="{{ item.publisher }}">
+        <a class="citation" href="{{ item.url }}" rel="noopener noreferrer">{{ item.title }}</a>
+        <p class="muted">{{ item.publisher }} · {{ item.date }} · {{ item.topic }} · relevant to {{ item.funds|join(", ") }}
+        {% if reflection.as_of and item.date > reflection.as_of %} · After the price snapshot{% endif %}</p>
+        <p>{{ item.mechanism }}</p>
+      </li>
+    {% endfor %}
+    </ul>
+    <p id="reflection-news-expired" class="muted" hidden>The cached headlines have expired. Refresh and rebuild to see newer source material.</p>
+  {% else %}
+    <p>No recent matching official headlines in the local cache. This does not mean there was no market-moving news.</p>
+  {% endif %}
+  <p class="muted">Refresh is optional: <code>tsp reflection-news</code>, then <code>tsp build</code>. No API key; no refresh happens from this page.</p>
+</article>
