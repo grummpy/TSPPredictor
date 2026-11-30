@@ -168,7 +168,8 @@ def test_26_serve_binds_loopback_only(built):
 
         with urllib.request.urlopen("http://127.0.0.1:8766/index.html", timeout=5) as response:
             body = response.read().decode()
-        assert "Why this signal" in body
+        assert 'id="reflection-title">Fund reflection</h2>' in body
+        assert "No validated odds for a transfer today" in body
     finally:
         httpd.shutdown()
         thread.join(timeout=5)
