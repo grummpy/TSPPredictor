@@ -26,24 +26,21 @@
     </nav>
     <main>
       <p class="advice">{{ not_advice }}</p>
-      <p id="alert" class="banner">Loading the local alert file.</p>
       <p id="provenance-badge" class="badge muted" aria-live="polite">Build provenance: checking.</p>
 
       <section id="today" class="page active">
         <h1>Today</h1>
+        {% include "reflection.html.j2" %}
         <p class="muted">Share prices through {{ today.data_as_of }}. Signal date {{ today.signal_date }}.</p>
-        <article class="card">
-          <h2>Why this signal</h2>
+        <details class="card reflection-model">
+          <summary>Technical research: experimental model snapshot</summary>
+          <p class="muted">A historical research output, not a recommended transfer.</p>
+          <p id="alert" class="banner">Loading the historical model alert file.</p>
           <p>
-            <span class="stance {{ today.fund }}">{{ today.stance }}</span>
+            <span class="stance {{ today.fund }}">Research policy result</span>
             <span class="badge {{ today.fund }}">{{ today.fund }}</span>
           </p>
-          <div class="gauge" aria-label="Signal stance">
-            <span class="{% if today.stance == 'Risk On' %}on{% endif %}">Risk On</span>
-            <span class="{% if today.stance == 'Neutral' %}on{% endif %}">Neutral</span>
-            <span class="{% if today.stance == 'Shelter in G' %}on{% endif %}">Shelter in G</span>
-          </div>
-          <p>Calibrated probability for {{ today.fund }}: {{ today.probability }}.</p>
+          {% if today.probability is not none %}<p>Experimental model score for {{ today.fund }}: {{ "%.1f%%"|format(today.probability * 100) }}. It is not a transfer success probability.</p>{% endif %}
           <p>{{ today.calibration_sentence }}</p>
           <p>{{ today.plain }}</p>
           <h3>Drivers from the logistic model in the fold that covers this date</h3>
@@ -68,7 +65,7 @@
             {% endfor %}
           </ul>
           <p class="muted">Logistic argmax on this row: {{ today.logistic_argmax }}. Fold {{ today.fold_start }} to {{ today.fold_end }}. Regularization C = {{ today.logistic_C }}.</p>
-        </article>
+        </details>
 
         <article class="card" id="ift">
           <h2>Transfer budget</h2>

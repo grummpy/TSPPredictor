@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 
 from tsppredictor import DATA_AS_OF_BUNDLED, I_FUND_BREAK, NOT_ADVICE, SCHEMA_VERSION, __version__
 from tsppredictor.backtest.honesty import (
@@ -41,6 +42,7 @@ from tsppredictor.backtest.walkforward import (
 )
 from tsppredictor.calendar import project_tsp_days
 from tsppredictor.data.ingest_macro import load_cached_nyfed, load_cached_vix
+from tsppredictor.data.reflection_news import load_cached_news
 from tsppredictor.data.snapshot import check_integrity, core_prices, load_snapshot
 from tsppredictor.evidence import lag_cost_table, lag_sensitivity, macro_vintage_metadata, vintage_gap_report
 from tsppredictor.features.monthly import build_monthly_features, monthly_price_index
@@ -53,6 +55,7 @@ from tsppredictor.models.regimes import rule_regime_labels, walk_forward_gmm
 from tsppredictor.models.rules import RULES, all_rules
 from tsppredictor.monthly_history import build_monthly_history
 from tsppredictor.paths import cache_dir, dist_dir, repo_root, snapshot_dir
+from tsppredictor.reflection import build_reflection
 from tsppredictor.studies import (
     cost_of_being_wrong,
     event_window_study,
@@ -820,7 +823,7 @@ def _plain(detail: dict) -> str:
     ]
     if prob is not None:
         parts.append(
-            f"Its calibrated probability for {fund} is {prob:.1%}."
+            f"Its experimental model score for {fund} is {prob:.1%}; this is not the chance a transfer will help."
         )
     parts.append(
         "The policy holds a risky fund only when that fund's probability is at least "
@@ -859,7 +862,7 @@ def _publish_static(dist: Path) -> None:
 
 def _render(dist: Path, context: dict) -> None:
     template_dir = Path(__file__).resolve().parent / "report" / "templates"
-    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "xml"]))
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=True)
     html = env.get_template("index.html.j2").render(**context)
     (dist / "index.html").write_text(html)
     _publish_static(dist)
@@ -1091,11 +1094,13 @@ def run_build() -> dict:
                 "message": "No tsp check has been run yet.",
             },
         )
+    reflection = build_reflection(prices, load_cached_news(), now=datetime.now(UTC), monthly=snap.monthly)
     _render(
         dist,
         {
             "not_advice": NOT_ADVICE,
             "today": today,
+            "reflection": reflection,
             "scoreboard": scoreboard,
             "features": feature_dicts(),
             "meta": meta,

@@ -127,6 +127,18 @@ def update(
                     typer.echo(f"{series}: ALFRED pull failed ({exc})")
 
 
+@app.command("reflection-news")
+def refresh_reflection_news() -> None:
+    """Refresh only official Federal Reserve and BLS headlines, without sending user data."""
+    from tsppredictor.data.reflection_news import refresh_news
+
+    outcome = refresh_news()
+    typer.echo(json.dumps(outcome, indent=2))
+    typer.echo("Rebuild the offline dashboard with tsp build. No forecasts or account data were changed.")
+    if not any(row["status"] == "updated" for row in outcome.values()):
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def build() -> None:
     """Run the walk-forward models and write dist/."""

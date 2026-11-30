@@ -14,6 +14,43 @@
     button.addEventListener("click", () => show(button.getAttribute("data-page")));
   });
 
+  // A static build can outlive its prices and headline cache. Recheck on open.
+  function refreshReflectionClock() {
+    const state = document.getElementById("reflection-freshness");
+    const now = Date.now();
+    if (state && state.dataset.marketDate) {
+      const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric",
+        month: "2-digit", day: "2-digit" }).formatToParts(new Date(now));
+      const tagged = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+      const easternDay = Date.parse(tagged.year + "-" + tagged.month + "-" + tagged.day);
+      const age = (easternDay - Date.parse(state.dataset.marketDate)) / 86400000;
+      const stale = age > Number(state.dataset.maxAge);
+      const unexpected = !Number.isFinite(age) || age < 0;
+      state.classList.toggle("recent", !stale && !unexpected);
+      state.textContent = (unexpected ? "Share-price timestamp needs review." :
+        stale ? "Historical only: share prices are stale." : "Recent snapshot, not live.")
+        + " Prices through " + state.dataset.marketDate + ".";
+    }
+    const expiredFeeds = new Set();
+    document.querySelectorAll(".reflection-feed[data-retrieved]").forEach((feed) => {
+      if (!feed.dataset.retrieved) return;
+      const age = now - Date.parse(feed.dataset.retrieved);
+      if (!Number.isFinite(age) || age < 0 || age > 48 * 60 * 60 * 1000) {
+        expiredFeeds.add(feed.querySelector("a").textContent);
+        feed.querySelector("span").textContent = "expired or future-dated";
+      }
+    });
+    const items = Array.from(document.querySelectorAll(".reflection-news [data-published]"));
+    items.forEach((item) => {
+      const age = now - Date.parse(item.dataset.published);
+      item.hidden = expiredFeeds.has(item.dataset.publisher) || !Number.isFinite(age) || age < 0 || age > 21 * 86400000;
+    });
+    const expired = document.getElementById("reflection-news-expired");
+    if (expired) expired.hidden = !items.length || items.some((item) => !item.hidden);
+  }
+  refreshReflectionClock();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshReflectionClock(); });
+
   document.querySelectorAll("[data-toggle-table]").forEach((button) => {
     button.addEventListener("click", () => {
       const table = document.getElementById(button.getAttribute("data-toggle-table"));
@@ -804,7 +841,7 @@
 
   load("alert.json").then((alert) => {
     const node = document.getElementById("alert");
-    if (node && alert && alert.message) node.textContent = alert.message;
+    if (node && alert && alert.message) node.textContent = "Historical model alert: " + alert.message;
   }).catch(() => {});
 
   load("curves.json").then((payload) => {
