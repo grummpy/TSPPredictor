@@ -115,11 +115,25 @@ def parse_feed(payload: bytes, source: str, *, retrieved_at: datetime) -> list[d
     return rows
 
 
+def _topics():
+    from tsppredictor.dec01_pack import load_topics  # data/news_topics.json, else built-in TOPICS
+    return load_topics()
+
+
 def _topic(title: str) -> dict | None:
-    for label, pattern, funds, mechanism in TOPICS:
+    for label, pattern, funds, mechanism in _topics():
         if pattern.search(title):
             return {"topic": label, "funds": list(funds), "mechanism": mechanism}
     return None
+
+
+def _health(cache: dict, source: str) -> dict:
+    h = cache.get("health", {}).get(source) if isinstance(cache.get("health"), dict) else None
+    if not isinstance(h, dict):
+        return {}
+    failures = h.get("failures", 0)
+    return {"last_good_at": h.get("last_good_at") if isinstance(h.get("last_good_at"), str) else None,
+            "failures": failures if type(failures) is int and failures >= 0 else 0}
 
 
 def news_context(cache: dict | None, *, now: datetime) -> dict:
@@ -166,7 +180,9 @@ def news_context(cache: dict | None, *, now: datetime) -> dict:
             except (TypeError, ValueError, OverflowError):
                 state = "unavailable"
         feed_states.append({"name": FEEDS[source][0], "url": FEEDS[source][1], "state": state,
-                            "retrieved_at": retrieved.astimezone(UTC).isoformat() if state == "loaded" else None})
+                            "retrieved_at": retrieved.astimezone(UTC).isoformat() if state == "loaded" else None,
+                            "last_good_at": _health(cache, source).get("last_good_at") or (record.get("retrieved_at") if isinstance(record, dict) else None),
+                            "failures": _health(cache, source).get("failures", 0)})
     loaded = sum(row["state"] == "loaded" for row in feed_states)
     return {"state": "loaded" if loaded == len(FEEDS) else "partial" if loaded else "unavailable",
             "rows": sorted(rows.values(), key=lambda row: row["published_at"], reverse=True)[:8], "feeds": feed_states}
@@ -197,6 +213,28 @@ def _historical(column: pd.Series, baseline: pd.Series) -> dict:
     return {"windows": n, "wins": wins, "ties": ties, "rate": round(wins / n, 4)}
 
 
+def _band(prices: pd.DataFrame, fund: str) -> dict | None:
+    from tsppredictor.dec01_pack import bootstrap_band
+    try:
+        return bootstrap_band(prices, fund) if fund in prices else None
+    except (ValueError, KeyError, ZeroDivisionError):
+        return None
+
+
+def _quarter_close(as_of: str | None) -> int | None:
+    if as_of is None:
+        return None
+    from datetime import date as _date
+
+    from tsppredictor.calendar import project_tsp_days
+    from tsppredictor.dec01_pack import quarter_close_countdown
+    d = _date.fromisoformat(as_of)
+    try:
+        return quarter_close_countdown(d, project_tsp_days(d, _date(d.year + (d.month > 9), (d.month + 3) % 12 or 12, 28)))
+    except ValueError:
+        return None
+
+
 def benchmark_snapshot(monthly: pd.DataFrame | None, as_of: str | None) -> dict | None:
     """Read TSP-published index returns, in percent, for one fully elapsed month."""
     if monthly is None or as_of is None or "month" not in monthly:
@@ -208,7 +246,9 @@ def benchmark_snapshot(monthly: pd.DataFrame | None, as_of: str | None) -> dict 
     if candidates.empty:
         return None
     current = candidates.iloc[-1]
-    pairs = {"F": "U.S. Aggregate Index", "C": "S&P 500", "S": "DJ TSM", "I": "EAFE"}
+    from tsppredictor.dec01_pack import benchmark_gaps, i_benchmark_column, i_benchmark_label
+    # The vendor CSV still names the I Fund benchmark column "EAFE"; pair I with its period-correct index.
+    pairs = {"F": "U.S. Aggregate Index", "C": "S&P 500", "S": "DJ TSM", "I": i_benchmark_column(monthly) or "EAFE"}
     observations = []
     for fund, column in pairs.items():
         # The vendor's historical CSV header still says EAFE after the index change.
@@ -221,8 +261,10 @@ def benchmark_snapshot(monthly: pd.DataFrame | None, as_of: str | None) -> dict 
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if math.isfinite(value) and math.isfinite(fund_value):
-            observations.append({"fund": fund, "label": EXPOSURES[fund][1], "index_pct": value, "fund_pct": fund_value})
-    return {"month": current["month"], "rows": observations} if observations else None
+            label = i_benchmark_label(current["month"]) if fund == "I" else EXPOSURES[fund][1]
+            observations.append({"fund": fund, "label": label, "index_pct": value, "fund_pct": fund_value})
+    gaps = benchmark_gaps(monthly)
+    return {"month": current["month"], "rows": observations, "gap_months": gaps} if observations else None
 
 
 def build_reflection(prices: pd.DataFrame, news: dict | None, *, now: datetime,
@@ -253,11 +295,13 @@ def build_reflection(prices: pd.DataFrame, news: dict | None, *, now: datetime,
             cohort = cohort.iloc[1:]  # no transition-day valuation within a new-benchmark cohort
         history = _historical(cohort, g.reindex(cohort.index)) if fund != "G" else None
         short, longer = _return(column, 5), _return(column, WINDOW)
+        quarter = _return(column, 63)
         baseline = returns[WINDOW]
         name, benchmark, risk = EXPOSURES[fund]
         funds.append({
             "fund": fund, "exposure": name, "benchmark": benchmark, "risk": risk,
-            "five": short, "twenty_one": longer,
+            "five": short, "twenty_one": longer, "sixty_three": quarter,
+            "band": _band(selected, fund) if fund != "G" else None,
             "relative": longer - baseline if fund != "G" and longer is not None and baseline is not None else None,
             "history": history,
             "first_window_anchor": cohort.index[0].date().isoformat() if len(cohort) and fund != "G" else None,
@@ -268,6 +312,7 @@ def build_reflection(prices: pd.DataFrame, news: dict | None, *, now: datetime,
     return {
         "as_of": as_of,
         "benchmarks": benchmark_snapshot(monthly, as_of), "monthly_source": MONTHLY_SOURCE,
+        "quarter_close_sessions": _quarter_close(as_of),
         "state": state,
         "price_age_days": PRICE_AGE_DAYS, "min_windows": MIN_WINDOWS, "window": WINDOW,
         "clock_as_of": today.isoformat(),

@@ -52,6 +52,8 @@ def refresh_news(*, fetch=_fetch, now=None, path: Path | None = None) -> dict:
     previous = (load_cached_news(path) or {}).get("feeds")
     previous = previous if isinstance(previous, dict) else {}
     updated = {key: previous[key] for key in FEEDS if key in previous}
+    old_health = (load_cached_news(path) or {}).get("health")
+    health = {k: v for k, v in (old_health or {}).items() if k in FEEDS and isinstance(v, dict)}
     outcome = {}
     for key, (_, url, _) in FEEDS.items():
         try:
@@ -60,11 +62,17 @@ def refresh_news(*, fetch=_fetch, now=None, path: Path | None = None) -> dict:
             rows = parse_feed(raw, key, retrieved_at=stamp)
             updated[key] = {"retrieved_at": stamp.isoformat(), "rows": rows}
             outcome[key] = {"status": "updated", "parsed": len(rows)}
-        except (OSError, ValueError, TypeError):
+            health[key] = {"last_good_at": stamp.isoformat(), "failures": 0, "last_error": None}
+        except (OSError, ValueError, TypeError) as exc:
             outcome[key] = {"status": "refresh failed; previous cache retained" if key in updated else "refresh failed"}
-    if any(row["status"] == "updated" for row in outcome.values()):
+            h = dict(health.get(key) or {})
+            h["failures"] = int(h.get("failures", 0)) + 1
+            h["last_error"] = type(exc).__name__[:80]
+            h.setdefault("last_good_at", (updated.get(key) or {}).get("retrieved_at"))
+            health[key] = h
+    if any(row["status"] == "updated" for row in outcome.values()) or (updated and path.exists()):
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps({"schema_version": 1, "feeds": updated}, ensure_ascii=False)
+        text = json.dumps({"schema_version": 1, "feeds": updated, "health": health}, ensure_ascii=False)
         if len(text.encode()) > MAX_CACHE_BYTES:
             raise ValueError("News cache exceeded local size budget; previous cache retained")
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:

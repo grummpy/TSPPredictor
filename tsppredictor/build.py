@@ -1021,6 +1021,9 @@ def run_build() -> dict:
         "hypothetical_balance": 100000,
     }
     dist = dist_dir()
+    from tsppredictor.dec01_pack import synced_folder_warning
+    if (warning := synced_folder_warning(dist)):
+        print(warning, file=sys.stderr)
     data = dist / "data"
     _dump(data / "build-manifest.json", provenance)
     _dump(data / "meta.json", meta)

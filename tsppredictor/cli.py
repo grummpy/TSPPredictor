@@ -488,3 +488,33 @@ def export_localsend(
         except (JournalError, ValueError) as exc:
             typer.echo(str(exc))
             raise typer.Exit(code=1)
+
+
+@app.command("dec01-addons")
+def dec01_addons(
+    out: Path = typer.Option(Path("dec01-addons"), "--out", help="Local folder for the add-on pages."),
+    ytd: int = typer.Option(0, "--ytd-cents", help="Your contributions so far this year, in cents (payday planner)."),
+    paydays: int = typer.Option(2, "--paydays-left", help="Paydays left this year."),
+) -> None:
+    """Write the Dec 1 add-on pages (quarter notebook, digest draft, stability view, payday planner, glide sim) offline."""
+    from tsppredictor import dec01_pack as d
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    prices = d._clean(snap.daily[["G", "F", "C", "S", "I"]])
+    lcols = [c for c in snap.daily.columns if str(c).startswith("L ")]
+    out.mkdir(parents=True, exist_ok=True)
+    if (w := d.synced_folder_warning(out)):
+        typer.echo(w, err=True)
+    pages = {
+        "quarter-close-notebook.html": d.quarter_close_notebook(prices),
+        "stability-vs-growth.html": d.stability_vs_growth(prices),
+        "payday-planner.html": d.payday_planner(ytd, paydays),
+    }
+    for name, text in pages.items():
+        (out / name).write_text(text, encoding="utf-8")
+    (out / "reflection-digest-DRAFT.txt").write_text(d.reflection_digest_draft(prices), encoding="utf-8")
+    if lcols:
+        sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
+        (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
+    typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
