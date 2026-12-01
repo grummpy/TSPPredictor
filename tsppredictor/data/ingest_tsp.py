@@ -197,6 +197,10 @@ def update_tsp(force: bool = False, root: Path | None = None) -> dict:
         time.sleep(0.5)
         retired_raw = fetch_bytes(RETIRED_URL, "https://www.tsp.gov/l-funds-retired/").decode("utf-8", "replace")
         daily = parse_daily_raw(daily_raw)
+        from tsppredictor.dec01_pack import guard_price_pull  # live-ingest guard before anything is staged
+        _frame = daily.copy()
+        _frame.index = pd.to_datetime(_frame.pop(_frame.columns[0]))
+        guard_price_pull(_frame.sort_index())
         monthly, annual = parse_monthly_raw(monthly_raw)
         retired = parse_retired_raw(retired_raw)
         daily.to_csv(staging / "tsp_daily_share_prices.csv", index=False)

@@ -7,6 +7,7 @@
     {% else %}No usable share-price snapshot.
     {% endif %}
     {% if reflection.as_of %}Prices through {{ reflection.as_of }}.{% endif %}
+    {% if reflection.quarter_close_sessions is not none %}<span class="quarter-countdown">{{ reflection.quarter_close_sessions }} scheduled sessions to quarter close.</span>{% endif %}
   </p>
   <p><strong>No validated odds for a transfer today.</strong> Compare what happened, what could matter next, and the trade-off between stability and market exposure. Recent returns and headlines do not tell you what to buy or sell.</p>
   <div class="reflection-choices">
@@ -20,19 +21,21 @@
   <div class="reflection-table-wrap" tabindex="0" role="region" aria-label="Scrollable fund comparison">
     <table class="reflection-table">
       <caption>Actual fund moves and historical 21-session outcomes</caption>
-      <thead><tr><th scope="col">Fund and exposure</th><th scope="col">5 sessions</th><th scope="col">21 sessions</th><th scope="col">21 sessions vs G</th><th scope="col">Historical windows beating G</th></tr></thead>
+      <thead><tr><th scope="col">Fund and exposure</th><th scope="col">5 sessions</th><th scope="col">21 sessions</th><th scope="col">63 sessions (quarter)</th><th scope="col">21 sessions vs G</th><th scope="col">Historical windows beating G</th></tr></thead>
       <tbody>
       {% for row in reflection.funds %}
         <tr>
           <th scope="row"><span class="badge {{ row.fund }}">{{ row.fund }}</span> {{ row.exposure }}<br><small>{{ row.benchmark }}</small></th>
           <td>{{ "%+.2f%%"|format(row.five * 100) if row.five is not none else "Unavailable" }}</td>
           <td>{{ "%+.2f%%"|format(row.twenty_one * 100) if row.twenty_one is not none else "Unavailable" }}</td>
+          <td>{{ "%+.2f%%"|format(row.sixty_three * 100) if row.sixty_three is not none else "Unavailable" }}</td>
           <td>{{ "%+.2f pp"|format(row.relative * 100) if row.relative is not none else ("Baseline" if row.fund == "G" else "Unavailable") }}</td>
           <td>
             {% if not row.history %}Baseline
             {% elif row.history.rate is none %}Too few windows ({{ row.history.windows }})
             {% else %}{{ row.history.wins }} of {{ row.history.windows }} ({{ "%.0f%%"|format(row.history.rate * 100) }}){% if row.history.ties %}; {{ row.history.ties }} ties{% endif %}
             {% endif %}
+            {% if row.band %}<br><small>Bootstrap band of the mean 21-session return: {{ "%+.2f%%"|format(row.band.low * 100) }} to {{ "%+.2f%%"|format(row.band.high * 100) }} ({{ row.band.windows }} windows, seed {{ row.band.seed }})</small>{% endif %}
           </td>
         </tr>
       {% endfor %}
@@ -51,7 +54,7 @@
     <p>Actual monthly fund and index returns published by TSP for {{ reflection.benchmarks.month }}. These are not intraday or latest market quotes. G uses special Treasuries, not a stock or bond index in this comparison.</p>
     <div class="reflection-table-wrap" tabindex="0" role="region" aria-label="Scrollable benchmark comparison">
       <table class="reflection-table">
-        <caption>TSP-published monthly fund and benchmark returns</caption>
+        <caption>TSP-published monthly fund and benchmark returns{% if reflection.benchmarks.gap_months %} (gap months marked, not dropped: {{ reflection.benchmarks.gap_months|join(", ") }}){% endif %}</caption>
         <thead><tr><th scope="col">Benchmark</th><th scope="col">Index</th><th scope="col">TSP fund</th></tr></thead>
         <tbody>{% for row in reflection.benchmarks.rows %}
           <tr><th scope="row">{{ row.label }}</th><td>{{ "%+.2f%%"|format(row.index_pct) }}</td><td>{{ row.fund }} {{ "%+.2f%%"|format(row.fund_pct) }}</td></tr>
