@@ -59,6 +59,30 @@ def research_lab(
         raise typer.Exit(code=code)
 
 
+@app.command("temporal-lab")
+def temporal_lab(
+    item: int = typer.Argument(..., help="Dec 1 offline qualification item number."),
+    fixture: Path = typer.Argument(..., exists=True, readable=True, dir_okay=False),
+    output: Path | None = typer.Option(None, "--output", help="New local file for chart or Arrow output."),
+) -> None:
+    """Run a historical fixture locally. Does not invoke a forecast or account tools."""
+    from tsppredictor.daily_lab import load
+    from tsppredictor.temporal_lab import run_item
+
+    try:
+        payload, _ = load(fixture)
+        if not isinstance(payload, dict):
+            raise ValueError("expected an object fixture")
+        result = run_item(item, payload, root=fixture.parent, output=output)
+    except ImportError as exc:
+        typer.echo(f"Optional temporal dependency unavailable: {exc.name}", err=True)
+        raise typer.Exit(2) from exc
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        typer.echo(f"Fixture rejected: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(json.dumps(result, sort_keys=True, allow_nan=False))
+
+
 @app.command()
 def version() -> None:
     """Print the package version."""
