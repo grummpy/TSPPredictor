@@ -19,6 +19,12 @@ from tsppredictor.features.monthly import build_monthly_features, monthly_price_
 from tsppredictor.models.rules import RULES
 
 
+def _setup_hint() -> str | None:
+    from tsppredictor.dec03_pack import alfred_setup_hint
+
+    return alfred_setup_hint({"available": False})
+
+
 def replay(snap=None, first_print=None) -> dict:
     from tsppredictor.data.snapshot import load_snapshot
 
@@ -28,7 +34,7 @@ def replay(snap=None, first_print=None) -> dict:
     if not first_print:
         return {"available": False, "connector_enabled": enabled(), "gap_report": gap,
                 "message": "No cached ALFRED first prints. Set FRED_API_KEY and run `tsp update --alfred --skip-tsp`.",
-                "not_advice": NOT_ADVICE}
+                "setup_hint": _setup_hint(), "not_advice": NOT_ADVICE}
     px = monthly_price_index(snap.monthly)
     revised = build_monthly_features(snap.monthly, snap.h15, snap.bls, snap.gpr_monthly)
     first = build_monthly_features(snap.monthly, snap.h15, apply_first_print(snap.bls, first_print), snap.gpr_monthly)
