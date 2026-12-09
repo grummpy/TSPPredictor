@@ -77,8 +77,16 @@ def update(
     h15: bool = typer.Option(False, "--h15", help="Pull Treasury yields from the Fed H.15 Data Download Program."),
     alfred: bool = typer.Option(False, "--alfred", help="Pull ALFRED first-print CPI/unemployment (needs FRED_API_KEY)."),
     skip_tsp: bool = typer.Option(False, "--skip-tsp", help="Only run the connector pulls requested above."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="List what would be fetched, then stop without fetching."),
 ) -> None:
     """Refresh TSP.gov files. Optional extras stay in the gitignored cache."""
+    if dry_run:
+        from tsppredictor.dec08_pack import update_plan
+
+        plan = update_plan(extras=extras, news=news, h15=h15, alfred=alfred, release_calendar=release_calendar or bool(ics_file),
+                           skip_tsp=skip_tsp or bool(ics_file), force=force)
+        typer.echo(json.dumps({"dry_run": True, "fetched": 0, "plan": plan}, indent=2))
+        return
     from tsppredictor.data.ingest_macro import fetch_optional
     from tsppredictor.data.ingest_tsp import update_tsp
 
@@ -168,13 +176,26 @@ def serve(port: int = typer.Option(8765, help="Loopback port.")) -> None:
 
 
 @app.command()
-def check() -> None:
-    """Compare today's signal with the last check and write dist/data/alert.json."""
+def check(
+    max_age_days: int = typer.Option(7, "--max-age-days", help="Refuse to report a signal when prices are older than this (Eastern days)."),
+) -> None:
+    """Compare today's signal with the last check and write dist/data/alert.json. Stale data gives no signal."""
     today_path = dist_dir() / "data" / "today.json"
     if not today_path.exists():
         typer.echo("No dist/data/today.json. Run tsp build first.")
         raise typer.Exit(code=1)
     today = json.loads(today_path.read_text())
+    from tsppredictor.dec09_pack import StaleSnapshotError, snapshot_age_gate
+
+    try:
+        snapshot_age_gate(today.get("data_as_of") or "1900-01-01", max_days=max_age_days)
+    except StaleSnapshotError as exc:
+        alert_path = dist_dir() / "data" / "alert.json"
+        alert_path.parent.mkdir(parents=True, exist_ok=True)
+        alert_path.write_text(json.dumps({"schema_version": 1, "data_as_of": today.get("data_as_of"), "flipped": False,
+                                          "stale": True, "message": str(exc), "fund": None}, indent=2))
+        typer.echo(str(exc))
+        return
     last_path = user_dir() / "last_signal.json"
     previous = json.loads(last_path.read_text()) if last_path.exists() else None
     flipped = previous is not None and previous.get("fund") != today.get("fund")
@@ -471,15 +492,18 @@ def export_evidence_cmd(output: Path = typer.Option(..., "--output", help="Folde
 
 @export_app.command("localsend")
 def export_localsend(
-    host: str = typer.Option(..., "--host", help="Your other device's LAN address (private ranges only)."),
-    port: int = typer.Option(53317, "--port"),
+    host: str = typer.Option(..., "--host", help="Your other device's LAN address (private ranges only) or a saved device name."),
+    port: int = typer.Option(None, "--port", help="Defaults to the saved device's port, else 53317."),
     https: bool = typer.Option(False, "--https", help="Use HTTPS (LocalSend's default encrypted mode)."),
 ) -> None:
     """Send the journal interchange file to your own device running LocalSend."""
     import tempfile
 
     from tsppredictor.connectors.localsend import send_file
+    from tsppredictor.dec07_pack import resolve_localsend_device
 
+    device = resolve_localsend_device(user_dir(), host)
+    host, port = device["host"], port or device["port"]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "tsp-journal.json"
         try:
@@ -518,3 +542,97 @@ def dec01_addons(
         sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
         (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
     typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+
+@app.command("journal-resolve")
+def journal_resolve(
+    path: Path = typer.Argument(..., help="Interchange file with the conflicting entries."),
+    take: str = typer.Option("", "--take", help="Comma-separated conflict ids that take the incoming version; all others keep local."),
+    html_out: Path = typer.Option(None, "--html", help="Write the side-by-side conflict page here and change nothing."),
+) -> None:
+    """Resolve journal import conflicts one by one (a backup is written before any change)."""
+    from tsppredictor.dec07_pack import conflict_side_by_side, journal_conflicts, resolve_conflicts
+    from tsppredictor.journal import JournalError
+
+    journal = user_dir() / "journal.jsonl"
+    try:
+        if html_out:
+            html_out.write_text(conflict_side_by_side(journal_conflicts(journal, path)), encoding="utf-8")
+            typer.echo(f"Wrote {html_out}; nothing changed.")
+            return
+        typer.echo(json.dumps(resolve_conflicts(journal, path, [t for t in take.split(",") if t.strip()]), indent=2))
+    except JournalError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+
+
+@app.command("lesson")
+def lesson_cmd(month: str = typer.Argument(..., help="YYYY-MM"), text: str = typer.Argument(..., help="One lesson.")) -> None:
+    """Monthly Decision Review Ritual: record one lesson for a month (data/user, append only)."""
+    from tsppredictor.dec07_pack import record_lesson
+
+    try:
+        typer.echo(json.dumps(record_lesson(user_dir(), month, text), indent=2))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+
+
+@app.command("localsend-device")
+def localsend_device(
+    name: str = typer.Argument(None, help="Device name to save, e.g. MacBook. Omit to list saved devices."),
+    host: str = typer.Option(None, "--host", help="Private LAN address of the device."),
+    port: int = typer.Option(53317, "--port"),
+) -> None:
+    """Save a named LocalSend device, or list saved ones."""
+    from tsppredictor.dec07_pack import localsend_targets, save_localsend_device
+
+    if name is None:
+        typer.echo(json.dumps(localsend_targets(user_dir()), indent=2))
+        return
+    try:
+        typer.echo(json.dumps(save_localsend_device(user_dir(), name, host or "", port), indent=2))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+
+
+@app.command("dec07-09-addons")
+def dec07_09_addons(
+    out: Path = typer.Option(Path("dec07-09-addons"), "--out", help="Local folder for the add-on pages."),
+    month: str = typer.Option(None, "--month", help="Month for the review ritual (default: last month)."),
+    quarter: str = typer.Option(None, "--quarter", help="Quarter for the review PDF, e.g. 2026Q3 (default: last full quarter of the data)."),
+    start: str = typer.Option("2020-01-02", "--since", help="Start date for the do-nothing explorer."),
+) -> None:
+    """Write the Dec 7-9 add-on pages offline (nothing is sent anywhere)."""
+    from datetime import UTC, datetime
+
+    import pandas as pd
+
+    from tsppredictor import FUNDS
+    from tsppredictor import dec07_pack as d7
+    from tsppredictor import dec08_pack as d8
+    from tsppredictor import dec09_pack as d9
+    from tsppredictor.connectors.alfred import load_cached_first_print
+    from tsppredictor.data.reflection_news import load_cached_news
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.journal import read_journal
+    from tsppredictor.reflection import build_reflection
+
+    snap = load_snapshot()
+    prices = snap.daily[list(FUNDS)]
+    entries = read_journal(user_dir() / "journal.jsonl")
+    now = datetime.now(UTC)
+    last = prices.index.max()
+    month = month or (last.to_period("M") - 1).strftime("%Y-%m")
+    quarter = quarter or str(last.to_period("Q") - 1)
+    dist = dist_dir() if (dist_dir() / "data" / "build-manifest.json").exists() else None
+    reflection = build_reflection(prices, load_cached_news(), now=now, monthly=snap.monthly)
+    scoreboard = []
+    if dist and (dist / "data" / "scoreboard.json").exists():
+        scoreboard = json.loads((dist / "data" / "scoreboard.json").read_text())["rows"]
+    written = d7.write_addon_pages(out / "dec07", prices=prices, entries=entries, user_dir=user_dir(), month=month, bls=snap.bls,
+                                   first_print=load_cached_first_print(), now=now, news_cache=load_cached_news(), dist=dist)
+    written += d8.write_addon_pages(out / "dec08", reflection=reflection, scoreboard=scoreboard)
+    written += d9.write_addon_pages(out / "dec09", prices=prices, events=snap.events, entries=entries, quarter=quarter, start=start)
+    typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere). Data as of {pd.Timestamp(last).date()}.")
