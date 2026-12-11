@@ -17,6 +17,7 @@ from tsppredictor.journal import (
     import_interchange,
     new_entry,
     preview_import,
+    read_journal,
 )
 from tsppredictor.paths import dist_dir, user_dir
 
@@ -636,3 +637,90 @@ def dec07_09_addons(
     written += d8.write_addon_pages(out / "dec08", reflection=reflection, scoreboard=scoreboard)
     written += d9.write_addon_pages(out / "dec09", prices=prices, events=snap.events, entries=entries, quarter=quarter, start=start)
     typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere). Data as of {pd.Timestamp(last).date()}.")
+
+
+@app.command("journal-score")
+def journal_score_cmd(
+    entry_id: str = typer.Argument(None, help="Journal entry id to score. Omit to list calls waiting for a score."),
+    result: str = typer.Option(None, "--result", help="right, wrong or unclear."),
+    note: str = typer.Option("", "--note", help="Optional short note."),
+    days: int = typer.Option(30, "--days", help="Remind about calls at least this many days old."),
+) -> None:
+    """Journal Entry Outcome Reminder: list calls 30+ days old that you have not scored, or record a score (append only)."""
+    from datetime import date
+
+    from tsppredictor import FUNDS
+    from tsppredictor import dec10_pack as d10
+    from tsppredictor.data.snapshot import load_snapshot
+
+    if entry_id is None:
+        entries = read_journal(user_dir() / "journal.jsonl")
+        prices = load_snapshot().daily[list(FUNDS)]
+        rows = d10.outcome_reminders(entries, date.today(), d10.read_scores(user_dir()), prices, days)
+        typer.echo(json.dumps(rows, indent=2) if rows else "No journal calls are waiting for a score.")
+        return
+    known = {e.get("id") for e in read_journal(user_dir() / "journal.jsonl")}
+    if entry_id not in known:
+        typer.echo(f"No journal entry with id {entry_id!r}.")
+        raise typer.Exit(code=1)
+    try:
+        typer.echo(json.dumps(d10.mark_scored(user_dir(), entry_id, result or "", note), indent=2))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+
+
+@app.command("cutoff")
+def cutoff_cmd() -> None:
+    """Noon ET cutoff countdown and the day a transfer request made now would post (nothing is submitted)."""
+    from datetime import datetime
+
+    from tsppredictor.calendar import TSPCalendar
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.dec10_pack import ET, noon_cutoff_countdown
+
+    cal = TSPCalendar(load_snapshot().daily.index)
+    typer.echo(noon_cutoff_countdown(cal, datetime.now(ET))["text"])
+
+
+@app.command("ci-report")
+def ci_report_cmd() -> None:
+    """Print the 90% bootstrap interval behind the latest verdict (from dist/data/today.json)."""
+    from tsppredictor.dec10_pack import bootstrap_ci_report
+
+    path = dist_dir() / "data" / "today.json"
+    if not path.exists():
+        typer.echo("No dist/data/today.json. Run tsp build first.")
+        raise typer.Exit(code=1)
+    typer.echo("\n".join(bootstrap_ci_report(json.loads(path.read_text()))))
+
+
+@app.command("rule-text")
+def rule_text_cmd(rule_id: str = typer.Argument(..., help="Model rule id (e.g. sma_10m) or saved TSP rule file name.")) -> None:
+    """Show a rule's definition: model rule docstring or the saved official text."""
+    from tsppredictor.dec10_pack import rule_text_lookup
+
+    try:
+        r = rule_text_lookup(rule_id)
+    except KeyError as exc:
+        typer.echo(str(exc.args[0]))
+        raise typer.Exit(code=1)
+    typer.echo(f"{r['name']} ({r['kind']}, {r['source']})\n\n{r['text']}")
+
+
+@app.command("dec10-addons")
+def dec10_addons(out: Path = typer.Option(Path("dec10-addons"), "--out", help="Local folder for the add-on pages.")) -> None:
+    """Write the Dec 10 add-ons offline: sibling tool links, calibration chart, rule gallery, Nova script (nothing is sent)."""
+    from datetime import date
+
+    from tsppredictor import FUNDS
+    from tsppredictor import dec10_pack as d10
+    from tsppredictor.data.snapshot import load_snapshot
+
+    prices = load_snapshot().daily[list(FUNDS)]
+    entries = read_journal(user_dir() / "journal.jsonl")
+    data = dist_dir() / "data"
+    scoreboard = json.loads((data / "scoreboard.json").read_text())["rows"] if (data / "scoreboard.json").exists() else []
+    today = json.loads((data / "today.json").read_text()) if (data / "today.json").exists() else None
+    written = d10.write_addon_pages(out, today_date=date.today(), entries=entries, prices=prices, scoreboard=scoreboard, today=today)
+    typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")
