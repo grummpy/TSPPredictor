@@ -642,7 +642,7 @@ def dec07_09_addons(
 @app.command("journal-score")
 def journal_score_cmd(
     entry_id: str = typer.Argument(None, help="Journal entry id to score. Omit to list calls waiting for a score."),
-    result: str = typer.Option(None, "--result", help="right, wrong or unclear."),
+    result: str = typer.Option(None, "--result", help="right, wrong, unclear or too_early."),
     note: str = typer.Option("", "--note", help="Optional short note."),
     days: int = typer.Option(30, "--days", help="Remind about calls at least this many days old."),
 ) -> None:
@@ -723,4 +723,99 @@ def dec10_addons(out: Path = typer.Option(Path("dec10-addons"), "--out", help="L
     scoreboard = json.loads((data / "scoreboard.json").read_text())["rows"] if (data / "scoreboard.json").exists() else []
     today = json.loads((data / "today.json").read_text()) if (data / "today.json").exists() else None
     written = d10.write_addon_pages(out, today_date=date.today(), entries=entries, prices=prices, scoreboard=scoreboard, today=today)
+    typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")
+
+
+# ---------------------------------------------------------------- Dec 13 idea pack
+@app.command("paper-trade")
+def paper_trade_cmd(
+    target: str = typer.Argument(None, help="Fund letter (G, F, C, S, I). Omit to list the paper ledger."),
+    note: str = typer.Option("", "--note"),
+) -> None:
+    """Record a hypothetical move (no money, no TSP login), checked against the two-transfers-per-month rule."""
+    from datetime import datetime
+
+    from tsppredictor import FUNDS
+    from tsppredictor import dec13_pack as d13
+    from tsppredictor.calendar import ET, TSPCalendar
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    if target is None:
+        rows = d13.paper_trade_ledger(d13.read_paper_trades(user_dir()), snap.daily[list(FUNDS)])
+        typer.echo(json.dumps(rows, indent=2) if rows else "No paper trades yet.")
+        return
+    if target not in FUNDS:
+        typer.echo(f"target must be one of {', '.join(FUNDS)}")
+        raise typer.Exit(code=1)
+    row = d13.paper_trade(user_dir(), TSPCalendar(snap.daily.index), datetime.now(ET), target, note)
+    typer.echo(json.dumps(row, indent=2))
+
+
+@app.command("signal-flips")
+def signal_flips_cmd() -> None:
+    """Signal changes per year for each bundled rule on the real snapshot."""
+    from tsppredictor import dec13_pack as d13
+    from tsppredictor.data.snapshot import load_snapshot
+
+    picks, _ = d13.rule_picks(load_snapshot())
+    typer.echo(json.dumps({k: d13.signal_flip_counter(v) for k, v in picks.items()}, indent=2))
+
+
+@app.command("assumptions")
+def assumptions_cmd(out: Path = typer.Option(None, "--out", help="Write to this .json or .md file instead of printing.")) -> None:
+    """Every model assumption as a card, each naming the code that enforces it."""
+    from tsppredictor import dec13_pack as d13
+
+    if out is None:
+        typer.echo(json.dumps(d13.assumption_cards(), indent=2))
+        return
+    d13.assumption_cards_export(out, "md" if out.suffix == ".md" else "json")
+    typer.echo(f"Wrote {out}")
+
+
+@app.command("vintage-at")
+def vintage_at_cmd(as_of: str = typer.Argument(..., help="YYYY-MM-DD: show only first prints published by then.")) -> None:
+    """Vintage date picker: how many cached ALFRED first-print rows were already published on a past date."""
+    from tsppredictor.connectors.alfred import load_cached_first_print
+    from tsppredictor.dec13_pack import vintage_as_of
+
+    fp = load_cached_first_print()
+    if not fp:
+        typer.echo("No cached ALFRED first prints. Set FRED_API_KEY and run scripts/fetch_alfred.py.")
+        raise typer.Exit(code=1)
+    try:
+        r = vintage_as_of(fp, as_of)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps({"as_of": r["as_of"], "known_rows": r["known_rows"]}, indent=2))
+
+
+@app.command("localsend-inbox")
+def localsend_inbox_cmd(
+    inbox: Path = typer.Argument(..., help="Folder LocalSend saves received files into."),
+    quarantine: Path = typer.Option(None, "--to", help="Where good CSVs are copied (default data/user/localsend-inbox)."),
+) -> None:
+    """Check CSVs dropped from your phone and copy good ones aside (originals are never moved or deleted)."""
+    from tsppredictor.connectors.dec13 import localsend_inbox
+
+    typer.echo(json.dumps(localsend_inbox(inbox, quarantine or user_dir() / "localsend-inbox"), indent=2))
+
+
+@app.command("dec13-addons")
+def dec13_addons(out: Path = typer.Option(Path("dec13-addons"), "--out", help="Local folder for the add-on pages.")) -> None:
+    """Write the Dec 13 add-ons offline: paper notebook, assumption cards, signal changelog, disagreement heatmap,
+    replay reel, drawdown overlay and event shading (nothing is sent)."""
+    import pandas as pd
+
+    from tsppredictor import FUNDS
+    from tsppredictor import dec13_pack as d13
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.paths import snapshot_dir
+
+    snap = load_snapshot()
+    picks, reasons = d13.rule_picks(snap)
+    written = d13.write_addon_pages(out, prices=snap.daily[list(FUNDS)], picks=picks, reasons=reasons,
+                                    trades=d13.read_paper_trades(user_dir()), events=pd.read_csv(snapshot_dir() / "events.csv"))
     typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")
