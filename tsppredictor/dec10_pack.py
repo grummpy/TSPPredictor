@@ -28,7 +28,7 @@ from tsppredictor.journal_insights import entry_outcome
 
 ET = ZoneInfo("America/New_York")
 SCORES_FILE = "journal_scores.jsonl"
-SCORE_RESULTS = ("right", "wrong", "unclear")
+SCORE_RESULTS = ("right", "wrong", "unclear", "too_early")  # too_early: Dec 13 I3 outcome tag
 SMALL_SAMPLE = 10
 SNAPSHOT_RULES = Path(__file__).resolve().parent.parent / "data" / "snapshot" / "rules"
 
