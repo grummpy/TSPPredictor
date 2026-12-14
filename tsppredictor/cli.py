@@ -819,3 +819,190 @@ def dec13_addons(out: Path = typer.Option(Path("dec13-addons"), "--out", help="L
     written = d13.write_addon_pages(out, prices=snap.daily[list(FUNDS)], picks=picks, reasons=reasons,
                                     trades=d13.read_paper_trades(user_dir()), events=pd.read_csv(snapshot_dir() / "events.csv"))
     typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")
+
+
+# ---------------------------------------------------------------- Dec 14 idea pack
+def _parse_weights(text: str) -> dict[str, float]:
+    """'C=60,G=40' or 'C=0.6,G=0.4' -> weights that add up to 1 (percent form is divided by 100)."""
+    out: dict[str, float] = {}
+    for part in [p for p in text.split(",") if p.strip()]:
+        k, _, v = part.partition("=")
+        out[k.strip()] = float(v)
+    if out and sum(out.values()) > 1.5:
+        out = {k: v / 100 for k, v in out.items()}
+    return out
+
+
+def _dollars_to_cents(text: str) -> int:
+    from decimal import ROUND_HALF_UP, Decimal
+
+    return int((Decimal(text.replace(",", "").replace("$", "")) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+@app.command("calendar-effects")
+def calendar_effects_cmd(
+    sort: str = typer.Option("mean_excess", "--sort", help="month, fund, mean_excess, t_stat or n."),
+    ascending: bool = typer.Option(False, "--asc", help="Low to high."),
+) -> None:
+    """Month-of-year excess over G, sorted any way you like (thin cells flagged; many cells were tested)."""
+    from tsppredictor import FUNDS
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    try:
+        rows = d14.calendar_effects_rows(load_snapshot().daily[list(FUNDS)], sort, not ascending)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(rows, indent=1))
+
+
+@app.command("baseline")
+def baseline_cmd(
+    choices: list[str] = typer.Argument(None, help="C, L2050, G, 60/40 or custom (default: the first four)."),
+    weights: str = typer.Option("", "--weights", help="For custom: e.g. C=50,S=25,G=25."),
+    rebalance: str = typer.Option("monthly", "--rebalance", help="never, monthly, quarterly or annual."),
+) -> None:
+    """Compare baselines on the same real dates (historical, not a forecast)."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    try:
+        res = d14.baseline_selector(load_snapshot().daily, choices or ("C", "L2050", "G", "60/40"),
+                                    _parse_weights(weights) or None, rebalance)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("rebalance-what-if")
+def rebalance_what_if_cmd(
+    weights: str = typer.Option(..., "--weights", help="Hypothetical mix, e.g. C=60,G=40."),
+    start: str = typer.Option(..., "--start", help="YYYY-MM-DD"),
+    end: str = typer.Option("", "--end"),
+) -> None:
+    """What a hypothetical mix would have done drifting versus reset monthly, quarterly or yearly (not advice)."""
+    from tsppredictor import FUNDS
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    try:
+        res = d14.rebalance_what_if(load_snapshot().daily[list(FUNDS)], _parse_weights(weights), start, end or None)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("withdrawal-sandbox")
+def withdrawal_sandbox_cmd(
+    fund: str = typer.Argument("C", help="G, F, C, S or I."),
+    balance: str = typer.Option(..., "--balance", help="Starting balance in dollars (your own example number)."),
+    monthly: str = typer.Option(..., "--monthly", help="Withdrawal per month in dollars."),
+    start: str = typer.Option("", "--start", help="YYYY-MM to replay one path from."),
+    years: int = typer.Option(20, "--years", help="Horizon for the sweep over every start month."),
+) -> None:
+    """Replay real history with a monthly withdrawal: one path (--start) or every start month (default)."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    try:
+        if start:
+            res = d14.withdrawal_sandbox(snap.monthly, fund, start, _dollars_to_cents(balance), _dollars_to_cents(monthly), years * 12)
+            res["path"] = res["path"][-12:]
+        else:
+            res = d14.withdrawal_sweep(snap.monthly, fund, _dollars_to_cents(balance), _dollars_to_cents(monthly), years)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("match-check")
+def match_check_cmd(
+    pay: str = typer.Option(..., "--pay", help="Annual basic pay in dollars (example: 80000)."),
+    pct: float = typer.Option(..., "--pct", help="Your contribution as a percent of basic pay."),
+    system: str = typer.Option("FERS", "--system", help="FERS, BRS or CSRS."),
+    days: int = typer.Option(None, "--days", help="BRS only: days of service so far."),
+) -> None:
+    """What the agency adds for your contribution under 5 CFR 1600.19 (1% automatic plus the match)."""
+    from tsppredictor import dec14_pack as d14
+
+    try:
+        res = d14.match_check(_dollars_to_cents(pay), pct, system, days)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("deep-links")
+def deep_links_cmd(port: int = typer.Option(8765, "--port")) -> None:
+    """Links straight to each section of the local dashboard (loopback only)."""
+    from tsppredictor import dec14_pack as d14
+
+    typer.echo(json.dumps(d14.deep_links(port), indent=1))
+
+
+@app.command("news-countdown")
+def news_countdown_cmd() -> None:
+    """How long each cached headline feed stays usable (48 hours) and when headlines age out (21 days)."""
+    from datetime import UTC, datetime
+
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.reflection_news import load_cached_news
+
+    for row in d14.news_expiry_countdown(load_cached_news(), datetime.now(UTC)):
+        typer.echo(row["text"])
+
+
+@app.command("journal-streaks")
+def journal_streaks_cmd() -> None:
+    """Habit streaks from your journal and self-scores (a habit, not skill)."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.dec10_pack import read_scores
+
+    entries = read_journal(user_dir() / "journal.jsonl")
+    typer.echo(json.dumps(d14.journal_streaks(entries, read_scores(user_dir())), indent=2))
+
+
+@app.command("fold-visualizer")
+def fold_visualizer_cmd(
+    out: Path = typer.Option(Path("fold-visualizer.svg"), "--out"),
+    h: int = typer.Option(21, "--h"),
+    lag: int = typer.Option(1, "--lag"),
+) -> None:
+    """Draw the daily walk-forward fold layout the build uses (no model is fitted)."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.models.ml import retrain_start_points
+
+    idx = load_snapshot().daily.index
+    out.write_text(d14.fold_visualizer_svg(idx, retrain_start_points(idx, h, lag, "daily"), h, lag), encoding="utf-8")
+    typer.echo(f"Wrote {out}")
+
+
+@app.command("ha-tile")
+def ha_tile_cmd(
+    out: Path = typer.Option(Path("ha-tile"), "--out", help="Folder for tsp-tile.json and ha-tsp-sensor.yaml."),
+    ha_path: str = typer.Option("/config/www/tsp-tile.json", "--ha-path", help="Where you will copy the JSON on the Home Assistant host."),
+) -> None:
+    """Write a Home Assistant tile file and sensor YAML locally. Nothing is sent; copy them yourself."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    written = d14.write_ha_tile(out, user_dir(), str(load_snapshot().daily.index[-1].date()), ha_path)
+    typer.echo(f"Wrote {', '.join(written)} under {out} (nothing sent anywhere).")
+
+
+@app.command("dec14-addons")
+def dec14_addons(out: Path = typer.Option(Path("dec14-addons"), "--out", help="Local folder for the add-on pages.")) -> None:
+    """Write the Dec 14 pages offline: calendar effects, freshness, fold visualizer, baselines, rebalance what-if, rolling
+    Sharpe, withdrawal sandbox, match checker, deep links, news countdown and the Home Assistant tile."""
+    from tsppredictor import dec14_pack as d14
+    from tsppredictor.data.snapshot import load_snapshot
+
+    written = d14.write_addon_pages(out, snap=load_snapshot(), user_dir=user_dir())
+    typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")

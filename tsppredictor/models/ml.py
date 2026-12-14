@@ -95,6 +95,36 @@ def _score_logloss(model, x, y, scaler=None) -> float | None:
         return None
 
 
+def retrain_start_points(
+    dates: pd.DatetimeIndex,
+    h: int,
+    lag: int,
+    cadence: str = "daily",
+    min_rows: int | None = None,
+    min_span_days: int | None = None,
+) -> list[int]:
+    """Row indexes where walk_forward_models() refits (first row of each month for daily cadence, each year for
+    monthly). Depends only on dates, h, lag and cadence, so the fold layout can be shown without fitting anything."""
+    dates = pd.DatetimeIndex(dates)
+    if min_span_days is None:
+        min_span_days = 5 * 365
+    if min_rows is None:
+        min_rows = 504 if cadence == "daily" else 36
+    group = dates.to_period("M" if cadence == "daily" else "Y")
+    # Segment starts: first row of each new month (daily) or year (monthly).
+    change = np.flatnonzero(group.asi8[1:] != group.asi8[:-1]) + 1
+    starts = np.concatenate([[0], change])
+    points: list[int] = []
+    for start in starts:
+        s_max = last_train_index(int(start), h, lag)
+        if s_max < min_rows:
+            continue
+        if (dates[s_max] - dates[0]).days < min_span_days:
+            continue
+        points.append(int(start))
+    return points
+
+
 def walk_forward_models(
     features: pd.DataFrame,
     labels: np.ndarray,
@@ -122,24 +152,11 @@ def walk_forward_models(
     trials: list[dict] = []
     snapshots: list[dict] = []
     chosen = {"C": 1.0, "depth": 3, "n_iter": 30}
-    if min_span_days is None:
-        min_span_days = 5 * 365
     if min_rows is None:
         min_rows = 504 if cadence == "daily" else 36
     cal_len = 252 if cadence == "daily" else 12
-    group = dates.to_period("M" if cadence == "daily" else "Y")
-    # Segment starts: first row of each new month (daily) or year (monthly).
-    change = np.flatnonzero(group.asi8[1:] != group.asi8[:-1]) + 1
-    starts = np.concatenate([[0], change])
     # Predict only once a model exists; group rows between retrain points.
-    retrain_points = []
-    for start in starts:
-        s_max = last_train_index(int(start), h, lag)
-        if s_max < min_rows:
-            continue
-        if (dates[s_max] - dates[0]).days < min_span_days:
-            continue
-        retrain_points.append(int(start))
+    retrain_points = retrain_start_points(dates, h, lag, cadence, min_rows, min_span_days)
     if not retrain_points:
         return {
             "logistic": proba_logit,

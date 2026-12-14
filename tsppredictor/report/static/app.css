@@ -264,3 +264,7 @@ input, select { padding: 0.35rem 0.5rem; max-width: 100%; }
 .reflection-news p { margin: .25rem 0; }
 .reflection-news li { margin-block: .65rem; }
 .reflection-card summary, .reflection-model summary { cursor: pointer; }
+
+.why-not-forecast { margin: 0.25rem 0 0.75rem; }
+.why-not-forecast summary { cursor: pointer; font-size: 0.9rem; }
+.why-not-forecast summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
