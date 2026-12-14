@@ -1,5 +1,6 @@
 <article class="card reflection-card" aria-labelledby="reflection-title">
   <h2 id="reflection-title">Fund reflection</h2>
+  <details class='why-not-forecast'><summary>Why this is not a forecast</summary><p>These figures describe what already happened to real TSP share prices. They do not say what a fund will do next, and a pattern that held in the past is not evidence that it will hold again. Nothing on this card is advice, or the odds that a transfer will help.</p></details>
   <p id="reflection-freshness" class="reflection-state {{ reflection.state }}"
      data-market-date="{{ reflection.as_of or '' }}" data-max-age="{{ reflection.price_age_days }}">
     {% if reflection.state == "stale" %}Historical only: share prices are stale.

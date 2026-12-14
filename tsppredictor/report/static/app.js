@@ -11,8 +11,20 @@
   }
 
   navButtons.forEach((button) => {
-    button.addEventListener("click", () => show(button.getAttribute("data-page")));
+    button.addEventListener("click", () => {
+      const id = button.getAttribute("data-page");
+      show(id);
+      if (window.history && window.history.replaceState) window.history.replaceState(null, "", "#" + id);
+    });
   });
+
+  // Deep links: a #section hash in the page address opens that section. Unknown hashes are ignored.
+  function showFromHash() {
+    const id = (window.location.hash || "").replace(/^#/, "");
+    if (id && Array.from(navButtons).some((button) => button.getAttribute("data-page") === id)) show(id);
+  }
+  window.addEventListener("hashchange", showFromHash);
+  showFromHash();
 
   // A static build can outlive its prices and headline cache. Recheck on open.
   function refreshReflectionClock() {
