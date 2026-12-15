@@ -508,8 +508,11 @@ def export_localsend(
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "tsp-journal.json"
         try:
+            from tsppredictor.dec15_pack import send_with_receipt
+
             export_journal(user_dir() / "journal.jsonl", path)
-            typer.echo(json.dumps(send_file(path, host, port=port, https=https), indent=2))
+            sent = send_with_receipt(send_file, path, host, user_dir(), device=device.get("name"), port=port, https=https)
+            typer.echo(json.dumps(sent, indent=2))
         except (JournalError, ValueError) as exc:
             typer.echo(str(exc))
             raise typer.Exit(code=1)
@@ -1005,4 +1008,365 @@ def dec14_addons(out: Path = typer.Option(Path("dec14-addons"), "--out", help="L
     from tsppredictor.data.snapshot import load_snapshot
 
     written = d14.write_addon_pages(out, snap=load_snapshot(), user_dir=user_dir())
+    typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")
+
+
+# ================================================================ Dec 15, 2026 idea pack (TSP Predictor)
+def _d15():
+    from tsppredictor import dec15_pack as d15
+
+    return d15
+
+
+def _snap():
+    from tsppredictor.data.snapshot import load_snapshot
+
+    return load_snapshot()
+
+
+def _show(obj, out: Path | None = None, page: str | None = None) -> None:
+    """Print JSON, or write the HTML page when --out is given (nothing is sent anywhere)."""
+    if out is not None and page is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(page, encoding="utf-8")
+        typer.echo(f"Wrote {out}")
+    else:
+        typer.echo(json.dumps(obj, indent=2, default=str))
+
+
+@app.command("ensemble-ablation")
+def ensemble_ablation_cmd(h: int = typer.Option(1, "--h"), lag: int = typer.Option(1, "--lag"),
+                          out: Path = typer.Option(None, "--out", help="Write an HTML page here instead of printing JSON.")) -> None:
+    """Re-score the monthly ensemble with each member removed (about a minute; same refit schedule and transfer limit as the build)."""
+    from tsppredictor.features.monthly import build_monthly_features, monthly_price_index
+
+    d15, snap = _d15(), _snap()
+    px = monthly_price_index(snap.monthly)
+    feats = build_monthly_features(snap.monthly, snap.h15, snap.bls, snap.gpr_monthly)
+    res = d15.ensemble_ablation(feats, px, h=h, lag=lag, cadence="monthly")
+    _show(res, out, d15.ensemble_ablation_page(res))
+
+
+@app.command("regime-transitions")
+def regime_transitions_cmd(out: Path = typer.Option(None, "--out")) -> None:
+    """How often the rule regime moves from one label to another, on the bundled share prices."""
+    d15, snap = _d15(), _snap()
+    res = d15.regime_transition_matrix(d15.regime_labels_from_snapshot(snap))
+    _show(res, out, d15.regime_transition_page(res))
+
+
+@app.command("h15-gaps")
+def h15_gaps_cmd() -> None:
+    """Label the days the Federal Reserve H.15 series has no rate, and the sessions that carry an older rate forward."""
+    snap = _snap()
+    res = _d15().h15_gap_note(snap.h15, snap.daily.index)
+    typer.echo("\n".join(res["notes"]) + "\n" + res["note"])
+
+
+@app.command("localsend-receipts")
+def localsend_receipts_cmd() -> None:
+    """List what was sent over LocalSend, to which device, with the file hash (kept in data/user)."""
+    rows = _d15().read_receipts(user_dir())
+    typer.echo(json.dumps(rows, indent=2) if rows else "No LocalSend receipts yet.")
+
+
+@app.command("fact-sheets")
+def fact_sheets_cmd(out: Path = typer.Option(None, "--out")) -> None:
+    """One card per model: data, features, period and known weaknesses, read from the code and the feature dictionary."""
+    d15, snap = _d15(), _snap()
+    from tsppredictor.dec13_pack import rule_picks
+
+    picks, _ = rule_picks(snap)
+    cards = d15.model_fact_sheets(None, picks)
+    _show(cards, out, d15.model_fact_sheets_page(cards))
+
+
+@app.command("studies-search")
+def studies_search_cmd(query: str = typer.Argument(..., help="Words to find in the built report's cards."),
+                       limit: int = typer.Option(10, "--limit")) -> None:
+    """Search every card of the built report (run tsp build first)."""
+    d15 = _d15()
+    page = dist_dir() / "index.html"
+    if not page.exists():
+        typer.echo("No built report found; run tsp build first.")
+        raise typer.Exit(code=1)
+    try:
+        hits = d15.search_cards(d15.report_cards(page.read_text(encoding="utf-8")), query, limit)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(hits, indent=2) if hits else "No card matches.")
+
+
+@app.command("cs-spread")
+def cs_spread_cmd(window: int = typer.Option(63, "--window"), out: Path = typer.Option(None, "--out")) -> None:
+    """C Fund relative to S Fund over time."""
+    from tsppredictor import FUNDS
+
+    d15 = _d15()
+    res = d15.cs_spread_tracker(_snap().daily[list(FUNDS)], window)
+    _show(res["summary"], out, d15.cs_spread_page(res))
+
+
+@app.command("return-calendar")
+def return_calendar_cmd(fund: str = typer.Argument("C"), out: Path = typer.Option(None, "--out")) -> None:
+    """Official monthly returns for one fund as a year-by-month colour grid."""
+    d15 = _d15()
+    try:
+        cal = d15.return_calendar(_snap().monthly, fund)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    _show({k: v for k, v in cal.items() if k != "grid"}, out, d15._page(f"Return calendar: {fund} Fund", d15.return_calendar_html(cal), cal["note"]))
+
+
+@app.command("adverse-moves")
+def adverse_moves_cmd(days: int = typer.Option(21, "--days")) -> None:
+    """Largest drop after each journal decision, from your journal and the bundled share prices."""
+    from tsppredictor import FUNDS
+
+    entries = read_journal(user_dir() / "journal.jsonl")
+    if not entries:
+        typer.echo("No journal entries yet.")
+        return
+    typer.echo(json.dumps(_d15().post_ift_adverse_moves(entries, _snap().daily[list(FUNDS)], days), indent=2))
+
+
+@app.command("equity-ribbons")
+def equity_ribbons_cmd(fund: str = typer.Argument("C"), years: int = typer.Option(10, "--years"), boot: int = typer.Option(300, "--boot"),
+                       seed: int = typer.Option(0, "--seed"), out: Path = typer.Option(None, "--out")) -> None:
+    """A fund's equity curve with bands from resampled blocks of its own history (not a forecast)."""
+    from tsppredictor import FUNDS
+
+    d15 = _d15()
+    px = _snap().daily[list(FUNDS)]
+    if fund not in px:
+        typer.echo(f"unknown fund {fund!r}")
+        raise typer.Exit(code=1)
+    res = d15.equity_ribbons(px[fund].pct_change().dropna().iloc[-252 * years:], n_boot=boot, seed=seed)
+    _show({k: v for k, v in res.items() if k not in ("dates", "actual", "bands")}, out, d15._page(f"{fund} Fund equity curve with resampled bands", d15.equity_ribbons_svg(res), res["note"]))
+
+
+@app.command("ift-slippage")
+def ift_slippage_cmd(requests: Path = typer.Argument(..., help="JSON list of {requested_at, fund}; requested_at is an ISO time (ET if no zone).")) -> None:
+    """Share-price change between the last close you could see and the close each request posted at."""
+    from tsppredictor import FUNDS
+    from tsppredictor.calendar import TSPCalendar
+
+    snap = _snap()
+    try:
+        rows = json.loads(Path(requests).read_text(encoding="utf-8"))
+        res = _d15().ift_timing_slippage(rows, snap.daily[list(FUNDS)], TSPCalendar(snap.daily.index))
+    except (OSError, ValueError, KeyError) as exc:
+        typer.echo(f"Could not read the requests: {exc}")
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("curve-inversions")
+def curve_inversions_cmd(column: str = typer.Option("spread_10y_3m", "--column"), out: Path = typer.Option(None, "--out")) -> None:
+    """Stretches where the Treasury yield curve was inverted in the bundled H.15 data, drawn on a chart."""
+    d15, snap = _d15(), _snap()
+    runs = d15.inversion_runs(snap.h15, column)
+    _show(runs, out, d15._page(f"Yield curve inversions ({column})", d15.inversion_chart_svg(snap.h15, column) + d15._table(runs), d15.EDU))
+
+
+@app.command("yearly-overlay")
+def yearly_overlay_cmd(fund: str = typer.Argument("C"), out: Path = typer.Option(None, "--out")) -> None:
+    """Each calendar year's path for one fund on one chart."""
+    from tsppredictor import FUNDS
+
+    d15 = _d15()
+    try:
+        res = d15.yearly_overlay(_snap().daily[list(FUNDS)], fund, first_year=2004)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    _show({y: {"return_pct": v["return_pct"], "sessions": v["sessions"]} for y, v in res["years"].items()}, out, d15._page(f"{fund} Fund by calendar year", d15.yearly_overlay_svg(res), res["note"]))
+
+
+@app.command("g-opportunity")
+def g_opportunity_cmd(rule: int = typer.Option(0, "--rule", help="Which bundled rule (0 = first)."), baseline: str = typer.Option("C", "--baseline")) -> None:
+    """Months a bundled rule sat in G and what the baseline fund did in those months (history only)."""
+    from tsppredictor import dec13_pack as d13
+
+    snap = _snap()
+    picks, _ = d13.rule_picks(snap)
+    names = list(picks)
+    if not 0 <= rule < len(names):
+        typer.echo(f"rule must be 0 to {len(names) - 1}: " + ", ".join(names))
+        raise typer.Exit(code=1)
+    res = _d15().g_fund_opportunity(picks[names[rule]], snap.monthly, baseline)
+    typer.echo(json.dumps({"rule": names[rule], **{k: v for k, v in res.items() if k != "rows"}}, indent=2))
+
+
+@app.command("disagreement-diary")
+def disagreement_diary_cmd(a: int = typer.Option(0, "--a"), b: int = typer.Option(1, "--b"),
+                           log: bool = typer.Option(False, "--log", help="Append new months to data/user/disagreement_diary.jsonl.")) -> None:
+    """Months two bundled rules chose different funds, and what each returned the next month."""
+    from tsppredictor import dec13_pack as d13
+
+    snap = _snap()
+    picks, _ = d13.rule_picks(snap)
+    names = list(picks)
+    if not (0 <= a < len(names) and 0 <= b < len(names)) or a == b:
+        typer.echo("choose two different rules: " + ", ".join(f"{i}={n}" for i, n in enumerate(names)))
+        raise typer.Exit(code=1)
+    res = _d15().disagreement_diary(picks[names[a]], picks[names[b]], snap.monthly, names[a], names[b])
+    if log:
+        res["logged_new"] = _d15().append_diary(user_dir() / "disagreement_diary.jsonl", res)
+    typer.echo(json.dumps({**{k: v for k, v in res.items() if k != "rows"}, "latest": res["rows"][-5:]}, indent=2))
+
+
+@app.command("high3")
+def high3_cmd(high3: float = typer.Option(..., "--high3", help="Average basic pay of your best 3 years, in dollars."),
+              years: int = typer.Option(..., "--years"), months: int = typer.Option(0, "--months"),
+              retire_age: int = typer.Option(..., "--retire-age"), survivor: str = typer.Option("none", "--survivor", help="none, partial or full.")) -> None:
+    """FERS basic annuity sketch (illustration with your numbers)."""
+    try:
+        typer.echo(json.dumps(_d15().fers_pension_sketch(round(high3 * 100), years, months, retire_age, survivor), indent=2))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+
+
+@app.command("loan-impact")
+def loan_impact_cmd(fund: str = typer.Option("C", "--fund"), start: str = typer.Option(..., "--start", help="YYYY-MM the loan starts."),
+                    balance: float = typer.Option(..., "--balance"), loan: float = typer.Option(..., "--loan"), months: int = typer.Option(..., "--months"),
+                    rate: float = typer.Option(..., "--rate", help="Loan rate in percent a year (yours; none is assumed).")) -> None:
+    """What a past stretch of real monthly returns would have done with and without a TSP loan."""
+    try:
+        res = _d15().loan_impact(_snap().monthly, fund, start, round(balance * 100), round(loan * 100), months, rate)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("rmd")
+def rmd_cmd(birth_year: int = typer.Option(..., "--birth-year"), separation_year: int = typer.Option(None, "--separation-year"),
+            balance: float = typer.Option(None, "--balance"), divisor: float = typer.Option(None, "--divisor", help="From the IRS Uniform Lifetime Table.")) -> None:
+    """When required minimum distributions start (and an estimate if you give a balance and an IRS divisor)."""
+    d15 = _d15()
+    try:
+        res = d15.rmd_timeline(birth_year, separation_year)
+        if balance is not None and divisor is not None:
+            res["estimate"] = d15.rmd_estimate(round(balance * 100), divisor)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("survivor-income")
+def survivor_income_cmd(file: Path = typer.Argument(..., help="JSON: {a: {...}, b: {...}} with monthly cents."), deceased: str = typer.Option("a", "--deceased")) -> None:
+    """Household monthly income before and after one spouse dies, from figures you saved."""
+    try:
+        data = json.loads(Path(file).read_text(encoding="utf-8"))
+        res = _d15().survivor_income(data["a"], data["b"], deceased)
+    except (OSError, ValueError, KeyError) as exc:
+        typer.echo(f"Could not use that file: {exc}")
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("military-deposit")
+def military_deposit_cmd(basic_pay: float = typer.Option(..., "--basic-pay", help="Total basic pay for the military service, dollars."),
+                         interest: float = typer.Option(0.0, "--interest", help="OPM's interest figure, dollars."), credit_months: int = typer.Option(..., "--credit-months"),
+                         high3: float = typer.Option(..., "--high3"), years: int = typer.Option(..., "--total-years"), months: int = typer.Option(0, "--total-months"),
+                         retire_age: int = typer.Option(..., "--retire-age")) -> None:
+    """FERS military deposit cost and payback (illustration with your numbers)."""
+    try:
+        res = _d15().military_deposit_payback(round(basic_pay * 100), round(interest * 100), credit_months, round(high3 * 100), years, months, retire_age)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("withdrawal-sequencer")
+def withdrawal_sequencer_cmd(traditional: float = typer.Option(..., "--traditional"), roth: float = typer.Option(..., "--roth"),
+                             need: float = typer.Option(..., "--need", help="Dollars wanted each year."), other_income: float = typer.Option(0.0, "--other-income"),
+                             ceiling: float = typer.Option(..., "--ceiling", help="Top of the bracket you want to stay inside, dollars."),
+                             years: int = typer.Option(10, "--years"), growth: float = typer.Option(0.0, "--growth")) -> None:
+    """Three withdrawal orders and the taxable income each creates (education only; no tax is computed)."""
+    try:
+        res = _d15().withdrawal_sequencer(*(round(x * 100) for x in (traditional, roth, need, other_income, ceiling)), years=years, growth_pct=growth)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("check-statements")
+def check_statements_cmd(file: Path = typer.Argument(..., help="CSV with pay_date, basic_pay, tsp (dollars)."), percent: float = typer.Option(..., "--percent"),
+                         annual_limit: float = typer.Option(None, "--annual-limit", help="Dollars; pass the current limit from tsp.gov.")) -> None:
+    """Check each pay statement's TSP deduction against the percent you elected."""
+    import csv
+
+    try:
+        with Path(file).open(encoding="utf-8-sig", newline="") as fh:
+            rows = [{"pay_date": r["pay_date"], "basic_pay_cents": round(float(r["basic_pay"]) * 100), "tsp_cents": round(float(r["tsp"]) * 100)} for r in csv.DictReader(fh)]
+        res = _d15().check_statements(rows, percent, annual_limit_cents=None if annual_limit is None else round(annual_limit * 100))
+    except (OSError, ValueError, KeyError) as exc:
+        typer.echo(f"Could not read the statements: {exc}")
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("story-mode")
+def story_mode_cmd(category: list[str] = typer.Option(None, "--category"), limit: int = typer.Option(15, "--limit"), out: Path = typer.Option(None, "--out")) -> None:
+    """A step-by-step walk through dated market events and what each fund did."""
+    from tsppredictor import FUNDS
+
+    d15, snap = _d15(), _snap()
+    steps = d15.fund_story(snap.events, snap.daily[list(FUNDS)], category or None, limit)
+    _show([{"title": s["title"], "led": s["led"], "lagged": s["lagged"]} for s in steps], out, d15.fund_story_page(steps))
+
+
+@app.command("dec15-connect")
+def dec15_connect_cmd(connector: str = typer.Argument(..., help="nyfed_wei, kc_lmci, richmond_mfg, ofr_fsi, philly_ads, ecb_rates or dts_cash."),
+                      enable: bool = typer.Option(False, "--enable", help="Allow the network pull (off unless given).")) -> None:
+    """Pull one outside context series into the local cache (no key needed; context only, never a signal)."""
+    from tsppredictor.connectors import dec15 as c
+
+    if connector not in c.SPECS:
+        typer.echo("unknown connector; choose from " + ", ".join(c.SPECS))
+        raise typer.Exit(code=1)
+    res = c.call(connector, enabled=enable)
+    rows = res.pop("rows", [])
+    typer.echo(json.dumps({**res, "rows": len(rows), "latest": rows[-1] if rows else None}, indent=2, default=str))
+
+
+@app.command("aaii-import")
+def aaii_import_cmd(file: Path = typer.Argument(..., help="The AAII sentiment table you saved (.csv or .xlsx).")) -> None:
+    """Read the AAII sentiment table you downloaded (AAII's file is member-only; nothing is fetched)."""
+    from tsppredictor.connectors import dec15 as c
+
+    try:
+        res = c.import_aaii(file)
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps({"rows": len(res["rows"]), "rejected": res["rejected"][:10], "rejected_count": len(res["rejected"]),
+                           "latest": res["rows"][-1] if res["rows"] else None, "label": res["label"]}, indent=2))
+
+
+@app.command("export-db")
+def export_db_cmd(path: Path = typer.Argument(..., help="Output file: .sqlite, .db or .duckdb."), overwrite: bool = typer.Option(False, "--overwrite")) -> None:
+    """Export the bundled data and the last build's scoreboard to one file you can query."""
+    d15, snap = _d15(), _snap()
+    try:
+        res = d15.export_run_db(path, d15.run_tables(snap, dist_dir()), meta={"data_as_of": str(snap.daily.index[-1].date()), "source": "bundled snapshot"}, overwrite=overwrite)
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@app.command("dec15-addons")
+def dec15_addons(out: Path = typer.Option(Path("dec15-addons"), "--out", help="Local folder for the pages.")) -> None:
+    """Write the Dec 15 pages offline: C-S spread, return calendars, ribbons, curve inversions, overlay, H.15 gaps, story mode, fact sheets,
+    disagreement diary, G opportunity, calculators (with example inputs) and the macro context board."""
+    written = _d15().write_addon_pages(out, snap=_snap(), user_dir=user_dir())
     typer.echo(f"Wrote {len(written)} files under {out} (nothing sent anywhere).")

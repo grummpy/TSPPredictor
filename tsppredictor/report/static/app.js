@@ -26,6 +26,57 @@
   window.addEventListener("hashchange", showFromHash);
   showFromHash();
 
+  // Report search: every word must appear in a card's heading or text. Heading hits rank first. Plain text only.
+  function matchCards(cards, query) {
+    const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const hits = [];
+    cards.forEach((card) => {
+      const title = String(card.title || "").toLowerCase();
+      const text = String(card.text || "").toLowerCase();
+      if (!words.every((w) => title.indexOf(w) >= 0 || text.indexOf(w) >= 0)) return;
+      const score = words.reduce((n, w) => n + (title.indexOf(w) >= 0 ? 50 : 0) + text.split(w).length - 1, 0);
+      hits.push({ page: card.page, id: card.id, title: card.title, score: score });
+    });
+    return hits.sort((a, b) => b.score - a.score || String(a.title).localeCompare(String(b.title)));
+  }
+  window.tspSearchCards = matchCards;
+
+  (function wireSearch() {
+    const box = document.getElementById("card-search-input");
+    const list = document.getElementById("card-search-results");
+    if (!box || !list) return;
+    const cards = Array.from(document.querySelectorAll(".page article.card")).map((el, i) => {
+      if (!el.id) el.id = "card-" + (i + 1);
+      const heading = el.querySelector("h2");
+      const page = el.closest(".page");
+      return { page: page ? page.id : "", id: el.id, title: heading ? heading.textContent.trim() : "", text: el.textContent.replace(/\s+/g, " ").trim() };
+    });
+    box.addEventListener("input", () => {
+      const hits = matchCards(cards, box.value).slice(0, 12);
+      list.textContent = "";
+      if (box.value.trim() && !hits.length) {
+        const li = document.createElement("li");
+        li.textContent = "No card matches.";
+        list.appendChild(li);
+      }
+      hits.forEach((hit) => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = hit.title + " (" + hit.page + ")";
+        btn.addEventListener("click", () => {
+          show(hit.page);
+          const target = document.getElementById(hit.id);
+          if (target && target.scrollIntoView) target.scrollIntoView();
+          if (window.history && window.history.replaceState) window.history.replaceState(null, "", "#" + hit.page);
+        });
+        li.appendChild(btn);
+        list.appendChild(li);
+      });
+    });
+  })();
+
   // A static build can outlive its prices and headline cache. Recheck on open.
   function refreshReflectionClock() {
     const state = document.getElementById("reflection-freshness");
