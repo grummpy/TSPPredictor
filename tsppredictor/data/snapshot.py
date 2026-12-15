@@ -26,6 +26,25 @@ L_MAP = {
     "L 2075": "L2075",
 }
 
+H15_SENTINEL_LIMIT = -9000.0  # the Federal Reserve file writes -9999.0 on days with no rate (holidays)
+H15_RATE_COLUMNS = ("effr", "ust_3m", "ust_2y", "ust_10y")
+
+
+def clean_h15(h15: pd.DataFrame) -> pd.DataFrame:
+    """Turn the H.15 file's no-rate marker (-9999.0 on holidays, with a 0.0 spread beside it) into NaN.
+
+    The spreads are kept only where both of their rates exist, so a holiday can no longer look like a flat curve. Later
+    code carries the last published value forward, which is what 'as of' means. Safe to call twice."""
+    out = h15.copy()
+    for col in H15_RATE_COLUMNS:
+        if col in out:
+            out[col] = pd.to_numeric(out[col], errors="coerce").where(lambda s: s > H15_SENTINEL_LIMIT)
+    for spread, (a, b) in {"spread_10y_2y": ("ust_10y", "ust_2y"), "spread_10y_3m": ("ust_10y", "ust_3m")}.items():
+        if spread in out and a in out and b in out:
+            out[spread] = pd.to_numeric(out[spread], errors="coerce").where(out[a].notna() & out[b].notna())
+    return out
+
+
 # These are the files the offline application actually opens.  The manifest
 # also records Tier B/C reference material, which may deliberately be absent
 # from a small, distributable snapshot.
@@ -148,6 +167,7 @@ def load_snapshot(root: Path | None = None) -> Snapshot:
     events = _read_csv(root / "events.csv")
     h15 = _read_csv(root / "macro/primary/fed_h15_treasury_cmt_and_effr_daily.csv")
     h15["date"] = pd.to_datetime(h15["date"])
+    h15 = clean_h15(h15)
     bls = _read_csv(root / "macro/primary/bls_cpi_unemployment_monthly.csv")
     gpr_d = _read_csv(root / "macro/gpr_daily_caldara_iacoviello.csv")
     gpr_d["date"] = pd.to_datetime(gpr_d["date"])
