@@ -268,3 +268,8 @@ input, select { padding: 0.35rem 0.5rem; max-width: 100%; }
 .why-not-forecast { margin: 0.25rem 0 0.75rem; }
 .why-not-forecast summary { cursor: pointer; font-size: 0.9rem; }
 .why-not-forecast summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.card-search { margin: 0.5rem 0 1rem; }
+.card-search input { width: min(28rem, 100%); padding: 0.35rem 0.5rem; background: var(--bg-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+.card-search ul { list-style: none; margin: 0.4rem 0 0; padding: 0; }
+.card-search li button { background: none; border: 0; color: var(--gold); cursor: pointer; padding: 0.15rem 0; font: inherit; text-decoration: underline; }

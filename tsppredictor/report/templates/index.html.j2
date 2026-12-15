@@ -27,6 +27,11 @@
     <main>
       <p class="advice">{{ not_advice }}</p>
       <p id="provenance-badge" class="badge muted" aria-live="polite">Build provenance: checking.</p>
+      <form class="card-search" role="search" onsubmit="return false">
+        <label for="card-search-input">Search this report</label>
+        <input id="card-search-input" type="search" autocomplete="off" placeholder="for example: seasonality, lag, journal">
+        <ul id="card-search-results" aria-live="polite"></ul>
+      </form>
 
       <section id="today" class="page active">
         <h1>Today</h1>
