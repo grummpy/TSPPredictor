@@ -924,6 +924,20 @@ def run_build() -> dict:
         raise RuntimeError("primary walk-forward produced no signal")
     scoreboard.extend(_i_fund_split(prices, max(n_trials_box[0], 1)))
     _restamp_verdicts(scoreboard, n_trials_box[0])
+    regime_n = 0
+    current_regime_name = detail.get("regime")
+    for bucket in detail.get("regime_table") or []:
+        if bucket.get("regime") == current_regime_name:
+            regime_n = int(bucket.get("n") or 0)
+            break
+    from tsppredictor.studies import small_sample_sharpe_display
+
+    for row in scoreboard:
+        metrics = row.get("metrics") or {}
+        muted = small_sample_sharpe_display(metrics.get("sharpe_vs_g"), regime_n)
+        metrics["sharpe_muted"] = muted["muted"]
+        metrics["sharpe_display"] = muted["label"]
+        row["metrics"] = metrics
     detail["plain"] = _plain(detail)
     detail["calibration_sentence"] = _calibration_sentence(
         detail["calibration"]["bins"], detail["probability"] if detail["probability"] is not None else 0.0
@@ -1013,6 +1027,10 @@ def run_build() -> dict:
         "oos_end": (detail["scoreboard_row"] or {}).get("oos_end"),
         "regime": detail["regime"],
         "regime_sessions": detail["regime_sessions"],
+        "fomc_days": [
+            "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+            "2026-07-29", "2026-09-16", "2026-11-05", "2026-12-09",
+        ],
         "gmm_state": detail["gmm_state"],
         "cost": detail["cost"],
         "missed": detail["missed"],

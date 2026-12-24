@@ -199,6 +199,85 @@ def allocation_drift(weights: np.ndarray, dates: pd.DatetimeIndex, post_dates: I
     return {"kind": "allocation_drift", "segments": segments, "max_drift_any_fund": worst}
 
 
+EMOTION_TAGS = ("confident", "confidence", "stress", "stressed", "calm", "anxious", "fear", "fomo")
+
+
+def _subsequent_vol(prices: pd.DataFrame, decision: str, fund: str, days: int = 21) -> float | None:
+    index = pd.DatetimeIndex(prices.index)
+    decided = pd.Timestamp(decision)
+    start = int(index.searchsorted(decided, side="right"))
+    if start == 0 or start + days > len(index):
+        return None
+    window = prices[fund].iloc[start - 1 : start + days]
+    rets = window.pct_change().dropna()
+    if len(rets) < max(5, days // 3):
+        return None
+    return float(rets.std(ddof=1) * np.sqrt(252))
+
+
+def emotion_tag_correlation(entries: Iterable[Mapping], prices: pd.DataFrame, days: int = 21) -> dict:
+    """Cross-tabulate confidence/stress tags with subsequent fund volatility.
+
+    Uses only prices after the decision date. Tags are the user's own labels.
+    """
+    from tsppredictor.journal import journal_tags
+
+    buckets: dict[str, list[float]] = {}
+    rows = []
+    for entry in entries:
+        tags = [t for t in journal_tags(entry) if t in EMOTION_TAGS or t.startswith("stress") or t.startswith("conf")]
+        vol = _subsequent_vol(prices, str(entry["date"]), str(entry["fund"]), days=days)
+        row = {"date": entry["date"], "fund": entry["fund"], "tags": tags, "vol_21d": vol,
+               "confidence": entry.get("confidence")}
+        rows.append(row)
+        if vol is None:
+            continue
+        keys = tags or ["untagged"]
+        for tag in keys:
+            buckets.setdefault(tag, []).append(vol)
+        conf = float(entry.get("confidence") or 0.0)
+        band = "high_confidence" if conf >= 0.75 else "low_confidence" if conf <= 0.25 else "mid_confidence"
+        buckets.setdefault(band, []).append(vol)
+    summary = []
+    for tag, vals in sorted(buckets.items()):
+        summary.append({"tag": tag, "n": len(vals), "mean_vol": float(np.mean(vals)),
+                        "median_vol": float(np.median(vals))})
+    tagged = [r for r in rows if r["vol_21d"] is not None and r["tags"]]
+    corr = None
+    if len(tagged) >= 3:
+        conf = np.array([float(r["confidence"] or 0.0) for r in tagged])
+        vol = np.array([r["vol_21d"] for r in tagged])
+        if np.std(conf) > 0 and np.std(vol) > 0:
+            corr = float(np.corrcoef(conf, vol)[0, 1])
+    return {"kind": "emotion_tag_correlation", "days": days, "rows": rows, "by_tag": summary,
+            "confidence_vol_corr": corr,
+            "note": "Subsequent volatility is realized after the decision. It is not a forecast."}
+
+
+def summarize_journal_lessons(entries: Iterable[Mapping], prices: pd.DataFrame, quarter: str) -> dict:
+    """Aggregate journal entries by quarter and whether later prices supported the hypothesis."""
+    if len(quarter) != 6 or quarter[4] != "Q" or quarter[5] not in "1234":
+        raise ValueError("quarter must look like 2026Q1")
+    year = int(quarter[:4])
+    q = int(quarter[5])
+    start_month = 1 + (q - 1) * 3
+    months = {f"{year}-{m:02d}" for m in range(start_month, start_month + 3)}
+    rows = [e for e in with_outcomes(entries, prices) if str(e["date"])[:7] in months]
+    hypotheses: dict[str, dict] = {}
+    for entry in rows:
+        key = (entry.get("reason") or "").strip().lower() or "(no reason recorded)"
+        bucket = hypotheses.setdefault(key, {"hypothesis": key, "n": 0, "supported": 0, "complete": 0})
+        bucket["n"] += 1
+        outcome = entry["outcome"]["21d"]
+        if outcome["status"] == "complete":
+            bucket["complete"] += 1
+            if outcome["beat_g"]:
+                bucket["supported"] += 1
+    ranked = sorted(hypotheses.values(), key=lambda r: (-r["n"], r["hypothesis"]))
+    return {"kind": "journal_lessons", "quarter": quarter, "n_entries": len(rows), "hypotheses": ranked,
+            "note": "Supported means the chosen fund beat G over the next 21 sessions. Small samples are noisy."}
+
+
 def release_context(entry: Mapping, window_days: int = 3) -> list[dict]:
     """Release Day Alerts context: CPI/jobs releases within ``window_days`` before a decision."""
     from datetime import timedelta

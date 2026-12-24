@@ -274,5 +274,39 @@ def check_integrity(snap: Snapshot, as_of_today: pd.Timestamp | None = None) -> 
     return report
 
 
+def detect_snapshot_price_anomalies(daily: pd.DataFrame | None = None, jump: float = 0.08) -> dict:
+    """Flag >8% single-day share-price jumps or missing trading dates before ``tsp build``."""
+    if daily is None:
+        daily = load_snapshot().daily
+    funds = [c for c in ("G", "F", "C", "S", "I") if c in daily.columns]
+    jumps = []
+    for fund in funds:
+        rets = daily[fund].pct_change()
+        hits = rets[rets.abs() > jump]
+        for stamp, value in hits.items():
+            jumps.append({"date": str(pd.Timestamp(stamp).date()), "fund": fund, "return": float(value)})
+    missing = []
+    index = pd.DatetimeIndex(daily.index)
+    if len(index) >= 2:
+        from tsppredictor.calendar import projected_holidays
+
+        cursor = index[0]
+        observed = set(index)
+        while cursor <= index[-1]:
+            day = cursor.date() if hasattr(cursor, "date") else cursor
+            holidays = projected_holidays(day.year)
+            if day.weekday() < 5 and day not in holidays and pd.Timestamp(day) not in observed:
+                missing.append(day.isoformat())
+            cursor += pd.Timedelta(days=1)
+    return {
+        "kind": "snapshot_price_anomalies",
+        "jump_threshold": jump,
+        "jumps": jumps,
+        "missing_trading_dates": missing,
+        "ok": not missing,
+        "note": "Jumps are flags for review. Missing weekdays that are not projected holidays fail the check.",
+    }
+
+
 def core_prices(snap: Snapshot) -> pd.DataFrame:
     return snap.daily[["G", "F", "C", "S", "I"]].copy()

@@ -80,11 +80,48 @@ def verify_build_manifest(dist: Path, snapshot: Path | None = None) -> dict:
             "data_as_of": manifest.get("data_as_of")}
 
 
+def snapshot_provenance(snapshot: Path | None = None) -> dict:
+    """Exact snapshot MANIFEST hash and last bundled trading date."""
+    from tsppredictor.paths import snapshot_dir
+
+    root = Path(snapshot) if snapshot is not None else snapshot_dir()
+    manifest = root / "MANIFEST.csv"
+    daily = root / "tsp_daily_share_prices.csv"
+    last = None
+    if daily.exists():
+        import pandas as pd
+
+        dates = pd.read_csv(daily, usecols=["Date"])["Date"]
+        last = str(pd.to_datetime(dates).max().date())
+    digest = sha256_file(manifest) if manifest.exists() else None
+    return {
+        "snapshot_manifest_sha256": digest,
+        "snapshot_manifest_sha256_16": digest[:16] if digest else None,
+        "last_trading_date": last,
+        "manifest_path": "data/snapshot/MANIFEST.csv",
+    }
+
+
+def report_footer_html(snapshot: Path | None = None) -> str:
+    """Footer stamp for exported HTML reports."""
+    info = snapshot_provenance(snapshot)
+    digest = info["snapshot_manifest_sha256_16"] or "missing"
+    last = info["last_trading_date"] or "unknown"
+    return (
+        f'<footer class="provenance-footer">Snapshot MANIFEST sha256-16 {digest}. '
+        f"Last trading date {last}. Educational only, not advice.</footer>"
+    )
+
+
 def write_provenance_badge(dist: Path, snapshot: Path | None = None) -> dict:
     """Provenance Badge: record the verify result for the report page."""
     result = verify_build_manifest(dist, snapshot)
+    snap = snapshot_provenance(snapshot)
     badge = {"verified": result["ok"], "checked": result["checked"], "problems": result["problems"][:20],
              "source_revision": result.get("source_revision"), "data_as_of": result.get("data_as_of"),
+             "snapshot_manifest_sha256": snap["snapshot_manifest_sha256"],
+             "snapshot_manifest_sha256_16": snap["snapshot_manifest_sha256_16"],
+             "last_trading_date": snap["last_trading_date"],
              "verified_at": datetime.now(UTC).isoformat()}
     (Path(dist) / "data" / PROVENANCE_NAME).write_text(json.dumps(badge, indent=2), encoding="utf-8")
     return badge

@@ -242,11 +242,13 @@ def reproduce(
 
 
 @app.command("vintage-replay")
-def vintage_replay() -> None:
+def vintage_replay(
+    delay: int = typer.Option(0, "--delay", help="0 for on-time execution, 1 for a missed-noon / +1 session stress."),
+) -> None:
     """Vintage Replay Lab: compare monthly rules on revised vs first-print macro data."""
     from tsppredictor.vintage_replay import replay
 
-    typer.echo(json.dumps(replay(), indent=2))
+    typer.echo(json.dumps(replay(delay_sessions=delay), indent=2))
 
 
 @app.command("releases")
@@ -518,3 +520,31 @@ def dec01_addons(
         sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
         (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
     typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+
+@app.command("dec24-addons")
+def dec24_addons(
+    out: Path = typer.Option(Path("dec24-addons"), "--out", help="Local folder for the add-on pages."),
+    year: int = typer.Option(2026, "--year"),
+) -> None:
+    """Write the Dec 24 add-on pages offline."""
+    from tsppredictor import dec24_pack as d
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+    features = build_features(prices, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+    out.mkdir(parents=True, exist_ok=True)
+    pages = {
+        "regime-flashcards.html": d.regime_flashcards(prices, features),
+        "ift-budget-calendar.html": d.ift_budget_calendar_wall(year),
+        "fund-correlation.html": d.fund_correlation_explorer(prices),
+        "vintage-diff.html": d.vintage_diff_viewer(
+            snap.bls.rename(columns={"cpi_u_sa": "value"})[["month", "value"]].dropna(),
+            snap.bls.rename(columns={"cpi_u_sa": "value"})[["month", "value"]].dropna(),
+        ),
+    }
+    for name, text in pages.items():
+        (out / name).write_text(text, encoding="utf-8")
+    typer.echo(f"Wrote {len(pages)} files to {out} (nothing sent anywhere).")

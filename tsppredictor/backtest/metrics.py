@@ -26,6 +26,61 @@ def cagr(wealth: np.ndarray, dates: pd.DatetimeIndex | np.ndarray) -> float:
     return float((wealth[-1] / wealth[0]) ** (365.25 / days) - 1.0)
 
 
+def underwater_series(nav: np.ndarray) -> dict:
+    """Daily drawdown percentage and consecutive sessions below the running peak."""
+    wealth = np.asarray(nav, dtype=float)
+    n = len(wealth)
+    drawdown = np.zeros(n, dtype=float)
+    days_under = np.zeros(n, dtype=int)
+    peak = wealth[0] if n else np.nan
+    streak = 0
+    for i, value in enumerate(wealth):
+        if not np.isfinite(value):
+            drawdown[i] = np.nan
+            days_under[i] = streak
+            continue
+        if not np.isfinite(peak) or value >= peak:
+            peak = value
+            streak = 0
+            drawdown[i] = 0.0
+        else:
+            streak += 1
+            drawdown[i] = value / peak - 1.0 if peak > 0 else 0.0
+        days_under[i] = streak
+    return {
+        "drawdown": drawdown,
+        "days_below_peak": days_under,
+        "max_days_below_peak": int(days_under.max()) if n else 0,
+        "max_drawdown": float(np.nanmin(drawdown)) if n else 0.0,
+    }
+
+
+def max_months_underwater(nav: np.ndarray, dates: pd.DatetimeIndex | np.ndarray) -> float:
+    """Longest peak-to-recovery stretch, in months (365.25/12-day months)."""
+    series = underwater_series(nav)
+    days = series["days_below_peak"]
+    if len(days) == 0:
+        return 0.0
+    longest = int(days.max())
+    if longest <= 0:
+        return 0.0
+    stamps = pd.DatetimeIndex(dates)
+    # Convert the longest underwater session count using the calendar span of that run.
+    best = 0.0
+    run_start = None
+    for i, under in enumerate(days):
+        if under == 1:
+            run_start = i - 1 if i else 0
+        if under == 0 and run_start is not None:
+            span = (stamps[i] - stamps[run_start]).days / (365.25 / 12.0)
+            best = max(best, float(span))
+            run_start = None
+    if run_start is not None:
+        span = (stamps[-1] - stamps[run_start]).days / (365.25 / 12.0)
+        best = max(best, float(span))
+    return best
+
+
 def max_drawdown(wealth: np.ndarray) -> tuple[float, int, int]:
     """Return (drawdown, peak_index, trough_index). Drawdown is zero when wealth never falls."""
     wealth = np.asarray(wealth, dtype=float)
@@ -179,6 +234,8 @@ def summarize(
         "sharpe_vs_g": sharpe_vs(rets, g_returns, periods=periods),
         "sortino_vs_g": sortino_vs(rets, g_returns, periods=periods),
         "max_drawdown": dd,
+        "max_months_underwater": max_months_underwater(wealth, dates),
+        "max_days_below_peak": underwater_series(wealth)["max_days_below_peak"],
         "max_dd_peak": dates[peak_i].strftime("%Y-%m-%d") if len(dates) else None,
         "max_dd_trough": dates[trough_i].strftime("%Y-%m-%d") if len(dates) else None,
         "calmar": calmar,
