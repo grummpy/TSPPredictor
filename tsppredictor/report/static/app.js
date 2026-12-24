@@ -278,6 +278,38 @@
         ? "Before noon Eastern. A request on a TSP business day posts today (" + posted + ")."
         : "Noon Eastern has passed. A request now posts on " + posted + ".";
     }
+    const chip = document.getElementById("noon-countdown");
+    if (chip) {
+      const todayIso = isoFromParts(parts);
+      const beforeNoon = Number(parts.hour) < 12;
+      let cutoffDay = todayIso;
+      let remain = 0;
+      if (business.has(todayIso) && beforeNoon) {
+        remain = ((12 - Number(parts.hour)) * 3600) - (Number(parts.minute) * 60) - Number(parts.second);
+      } else {
+        cutoffDay = nextBusiness(todayIso);
+        const secondsToday = (Number(parts.hour) * 3600) + (Number(parts.minute) * 60) + Number(parts.second);
+        remain = (24 * 3600 - secondsToday) + 12 * 3600;
+        const cursor = new Date(todayIso + "T12:00:00Z");
+        for (let i = 0; i < 14; i += 1) {
+          cursor.setUTCDate(cursor.getUTCDate() + 1);
+          const day = cursor.toISOString().slice(0, 10);
+          if (day === cutoffDay) break;
+          remain += 24 * 3600;
+        }
+      }
+      remain = Math.max(0, remain);
+      const hours = Math.floor(remain / 3600);
+      const minutes = Math.floor((remain % 3600) / 60);
+      const seconds = Math.floor(remain % 60);
+      chip.textContent = hours + "h " + minutes + "m " + seconds + "s until the " + cutoffDay + " noon ET cutoff.";
+    }
+    const reminder = document.getElementById("g-only-reminder");
+    if (reminder) {
+      reminder.textContent = used >= 2
+        ? "Unrestricted transfers are used. Later G-only safety moves stay available and do not consume the two-transfer budget."
+        : (2 - used) + " unrestricted transfer" + (used === 1 ? "" : "s") + " remain. G-only safety moves after the limit are a separate, unlimited path.";
+    }
     const trap = document.getElementById("trap");
     if (trap) {
       const last = lastBusinessOfMonth(parts.year, parts.month);
@@ -803,15 +835,30 @@
 
   load("provenance.json").then((badge) => {
     const node = document.getElementById("provenance-badge");
-    if (!node) return;
-    node.textContent = badge.verified
-      ? "Verified build: " + badge.checked + " hashes match (data as of " + badge.data_as_of + ")."
-      : "Build not verified: " + (badge.problems || []).slice(0, 3).join("; ");
-    node.className = "badge " + (badge.verified ? "ok" : "warn");
+    if (node) {
+      node.textContent = badge.verified
+        ? "Verified build: " + badge.checked + " hashes match (data as of " + badge.data_as_of + ")."
+        : "Build not verified: " + (badge.problems || []).slice(0, 3).join("; ");
+      node.className = "badge " + (badge.verified ? "ok" : "warn");
+    }
+    const footer = document.getElementById("snapshot-provenance");
+    if (footer) {
+      footer.textContent = "Snapshot MANIFEST sha256-16 " + (badge.snapshot_manifest_sha256_16 || "missing")
+        + ". Last trading date " + (badge.last_trading_date || badge.data_as_of || "unknown") + ".";
+    }
   }).catch(() => {
     const node = document.getElementById("provenance-badge");
     if (node) node.textContent = "Build provenance: no verification record. Run tsp verify.";
   });
+
+  load("today.json").then((today) => {
+    const node = document.getElementById("fomc-mark");
+    if (!node) return;
+    const days = today.fomc_days || [];
+    node.textContent = days.length
+      ? "FOMC decision days on the local calendar: " + days.slice(0, 6).join(", ") + (days.length > 6 ? "…" : "") + "."
+      : "No FOMC decision days loaded.";
+  }).catch(() => {});
 
   load("allocation-drift.json").then((payload) => {
     const select = document.getElementById("drift-rule");

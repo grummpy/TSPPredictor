@@ -193,6 +193,10 @@ Events belong in `data/snapshot/events.csv` with a unique `event_id`, a `categor
 
 The component sheet used for color, badges, the gauge, and the explanation card is `docs/ui-art-reference.jpg`. The transfer meter in the app shows two unrestricted transfers and then G-only. It does not show a six-transfer budget.
 
+## Dec 24 additions
+
+See `docs/DEC24_IDEA_PACK.md`. Today shows a noon-ET cutoff countdown and a G-only transfer reminder. The scoreboard adds max months underwater and mutes Sharpe when the active regime bucket has fewer than 30 out-of-sample days. `tsp vintage-replay --delay 1` is the missed-noon stress. `tsp dec24-addons` writes the offline add-on pages.
+
 ## Offline research lab
 
 The research lab is separate from the forecast dashboard. It uses selected

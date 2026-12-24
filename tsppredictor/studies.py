@@ -346,6 +346,127 @@ def cost_of_being_wrong(
     }
 
 
+def rank_regime_hit_rates(predictions: pd.DataFrame, labels: pd.Series | None = None) -> dict:
+    """Break out-of-sample accuracy across bull, bear, high-inflation, and rate-hike regimes.
+
+    ``predictions`` needs a DatetimeIndex and columns ``pick`` and ``label`` (or pass
+    ``labels``). Regime flags must already be point-in-time columns on the frame:
+    ``bull``, ``high_inflation``, ``rate_hike``. Missing flags are treated as unknown.
+    """
+    frame = predictions.copy()
+    if labels is not None:
+        frame["label"] = labels.reindex(frame.index)
+    if "pick" not in frame.columns or "label" not in frame.columns:
+        raise ValueError("predictions need pick and label columns")
+    regimes = {
+        "bull": frame["bull"].fillna(0).astype(float) > 0.5 if "bull" in frame.columns else pd.Series(False, index=frame.index),
+        "bear": ~(frame["bull"].fillna(0).astype(float) > 0.5) if "bull" in frame.columns else pd.Series(False, index=frame.index),
+        "high_inflation": frame["high_inflation"].fillna(0).astype(float) > 0.5 if "high_inflation" in frame.columns else pd.Series(False, index=frame.index),
+        "rate_hike": frame["rate_hike"].fillna(0).astype(float) > 0.5 if "rate_hike" in frame.columns else pd.Series(False, index=frame.index),
+    }
+    rows = []
+    comparable = frame["pick"].isin(FUNDS) & frame["label"].isin(FUNDS)
+    for name, mask in regimes.items():
+        use = comparable & mask
+        n = int(use.sum())
+        hits = int((frame.loc[use, "pick"] == frame.loc[use, "label"]).sum()) if n else 0
+        rows.append({"regime": name, "n": n, "hit_rate": None if n == 0 else round(hits / n, 4),
+                     "small_sample": n < 30})
+    return {"kind": "regime_hit_rates", "rows": rows,
+            "note": "Hit rates are historical out-of-sample descriptions, not forecasts."}
+
+
+def fold_size_sensitivity(features: pd.DataFrame, labels: np.ndarray, columns: list[str],
+                          h: int = 1, lag: int = 1) -> dict:
+    """Compare 3-year, 5-year, and expanding training windows on monthly walk-forward logistic fits."""
+    from tsppredictor.models.ml import walk_forward_models
+
+    presets = {"3y": 3 * 365, "5y": 5 * 365, "expanding": 1}
+    rows = []
+    y = np.asarray(labels, dtype=object)
+    for name, span in presets.items():
+        fit = walk_forward_models(features, y, columns, h=h, lag=lag, cadence="monthly",
+                                  fit_hgb=False, min_span_days=span, min_rows=36)
+        proba = fit["logistic"]
+        picks = []
+        truth = []
+        for i, row in enumerate(proba):
+            if not np.isfinite(row).all() or y[i] not in FUNDS:
+                continue
+            picks.append(FUNDS[int(np.argmax(row))])
+            truth.append(y[i])
+        n = len(picks)
+        hits = sum(p == t for p, t in zip(picks, truth, strict=False))
+        rows.append({"window": name, "min_span_days": span, "n_oos": n,
+                     "hit_rate": None if n == 0 else round(hits / n, 4),
+                     "n_retrains": len(fit["retrain_points"])})
+    return {"kind": "fold_size_sensitivity", "rows": rows,
+            "note": "Each window uses only past labels. Expanding is the production default after five years."}
+
+
+def small_sample_sharpe_display(sharpe: float | None, regime_n: int, floor: int = 30) -> dict:
+    """Mute a headline Sharpe when the active regime bucket has fewer than ``floor`` OOS days."""
+    muted = int(regime_n) < int(floor)
+    return {
+        "sharpe": None if muted else sharpe,
+        "raw_sharpe": sharpe,
+        "regime_n": int(regime_n),
+        "muted": muted,
+        "label": "small sample" if muted else (None if sharpe is None else f"{sharpe:.2f}"),
+    }
+
+
+def compare_l2050_glidepath_drift(prices: pd.DataFrame, l2050: pd.Series, window: int = 252) -> dict:
+    """How the L 2050 mix estimate shifts and how that relates to buy-and-hold C."""
+    joined = pd.DataFrame({fund: prices[fund] for fund in FUNDS})
+    joined["L"] = l2050
+    joined = joined.dropna()
+    if len(joined) < window + 30:
+        return {"available": False, "note": "Not enough overlapping L 2050 prices."}
+    rets = joined.pct_change().dropna()
+    rows = []
+    equity_share = []
+    for end in range(window, len(rets), 21):
+        tail = rets.iloc[end - window : end]
+        coef, _ = nnls(tail[list(FUNDS)].to_numpy(dtype=float), tail["L"].to_numpy(dtype=float))
+        total = float(coef.sum())
+        weights = coef / total if total > 0 else coef
+        equity = float(weights[2] + weights[3] + weights[4])
+        equity_share.append(equity)
+        rows.append({"date": str(tail.index[-1].date()),
+                     "weights": {name: round(float(weights[i]), 4) for i, name in enumerate(FUNDS)},
+                     "equity_share": round(equity, 4)})
+    l_wealth = (1.0 + rets["L"]).cumprod()
+    c_wealth = (1.0 + rets["C"]).cumprod()
+    rel = float(l_wealth.iloc[-1] / c_wealth.iloc[-1] - 1.0)
+    drift = None if len(equity_share) < 2 else float(equity_share[-1] - equity_share[0])
+    return {
+        "available": True,
+        "window_sessions": window,
+        "path": rows,
+        "equity_share_change": None if drift is None else round(drift, 4),
+        "l2050_vs_c_total": round(rel, 6),
+        "note": "Weights are NNLS estimates from trailing returns, not published L 2050 holdings.",
+    }
+
+
+def rolling_alpha_vs_6040(strategy: pd.Series, prices: pd.DataFrame, window: int = 252) -> dict:
+    """Rolling excess return and tracking error versus static 60% C / 40% G."""
+    px = prices[["C", "G"]].dropna()
+    mix = 0.6 * px["C"].pct_change() + 0.4 * px["G"].pct_change()
+    aligned = pd.concat({"strategy": strategy, "mix": mix}, axis=1).dropna()
+    excess = aligned["strategy"] - aligned["mix"]
+    roll_ex = excess.rolling(window, min_periods=window).sum()
+    te = excess.rolling(window, min_periods=window).std(ddof=1) * np.sqrt(252)
+    rows = []
+    for stamp in roll_ex.dropna().index[::21]:
+        rows.append({"date": str(pd.Timestamp(stamp).date()),
+                     "excess_return": round(float(roll_ex.loc[stamp]), 6),
+                     "tracking_error": round(float(te.loc[stamp]), 6)})
+    return {"kind": "rolling_alpha_vs_6040", "window": window, "rows": rows,
+            "note": "Excess is the strategy minus the static 60/40 mix over the trailing window."}
+
+
 def l_fund_xray(prices: pd.DataFrame, l_prices: pd.Series, window: int = 252) -> dict:
     """Nonnegative least squares of L Fund daily returns on G, F, C, S, and I.
 

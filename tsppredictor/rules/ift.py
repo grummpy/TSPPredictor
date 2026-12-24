@@ -59,6 +59,27 @@ def as_weights(target: str | np.ndarray | dict) -> np.ndarray:
     return weights
 
 
+def g_only_third_ift_reminder(unrestricted_used: int) -> dict:
+    """Distinguish the two unrestricted monthly IFTs from later G-only safety moves."""
+    used = max(0, int(unrestricted_used))
+    remaining = max(0, 2 - used)
+    g_only_open = used >= 2
+    return {
+        "unrestricted_used": min(used, 2),
+        "unrestricted_remaining": remaining,
+        "g_only_safety_open": g_only_open,
+        "unlimited_g_only_after_limit": True,
+        "label": (
+            "Two unrestricted transfers are used. Further requests this month are accepted only "
+            "when they do not decrease G and do not increase F, C, S, or I. Extra G-only moves "
+            "do not consume the unrestricted counter."
+            if g_only_open
+            else f"{remaining} unrestricted transfer{'s' if remaining != 1 else ''} remain this month. "
+            "A later G-only safety move is separate from those two."
+        ),
+    }
+
+
 def is_g_only_move(current: np.ndarray, target: np.ndarray) -> bool:
     """True when the move does not raise any non-G fund and does not cut G."""
     if np.allclose(current, target, atol=1e-8):

@@ -69,7 +69,7 @@
 
         <article class="card" id="ift">
           <h2>Transfer budget</h2>
-          <p>Two unrestricted interfund transfers per calendar month, counted on the posting date. After those two, only moves that do not decrease the G Fund and do not increase F, C, S, or I. A request before noon Eastern on a TSP business day posts that day. At noon or after, or on a closed day, it posts the next TSP business day.</p>
+          <p>Two unrestricted interfund transfers per calendar month, counted on the posting date. After those two, only moves that do not decrease the G Fund and do not increase F, C, S, or I. Those later G-only safety moves are unlimited and do not consume the unrestricted counter. A request before noon Eastern on a TSP business day posts that day. At noon or after, or on a closed day, it posts the next TSP business day.</p>
           <p id="ift-count">0 of 2 unrestricted transfers used.</p>
           <p id="ift-state"></p>
           <div class="meter" id="ift-meter" aria-label="Unrestricted transfers used, then G-only">
@@ -78,6 +78,9 @@
             <span class="pip g-only" data-pip="g">G only</span>
           </div>
           <p id="cutoff"></p>
+          <p id="noon-countdown" class="chip" aria-live="polite">Noon ET cutoff countdown loading.</p>
+          <p id="g-only-reminder" class="g-only-reminder">Two unrestricted transfers, then G-only safety moves.</p>
+          <p id="fomc-mark" class="muted"></p>
           <p id="trap"></p>
           <form id="ift-form">
             <label>Account
@@ -137,7 +140,7 @@
           <thead>
             <tr>
               <th>Name</th><th>Kind</th><th>Horizon</th><th>Window</th>
-              <th>CAGR</th><th>Max drawdown</th><th>Whipsaws</th>
+              <th>CAGR</th><th>Max drawdown</th><th>Max months underwater</th><th>Sharpe vs G</th><th>Whipsaws</th>
               <th>Versus buy-and-hold C</th><th>Versus L 2050</th><th>Versus always G</th><th>Versus static mix</th>
             </tr>
           </thead>
@@ -150,6 +153,8 @@
               <td>{{ row.oos_start }} to {{ row.oos_end }}</td>
               <td>{{ row.metrics.cagr }}</td>
               <td>{{ row.metrics.max_drawdown }}</td>
+              <td>{{ row.metrics.max_months_underwater }}</td>
+              <td class="{{ 'sharpe-muted' if row.metrics.sharpe_muted else '' }}">{{ "small sample" if row.metrics.sharpe_muted else row.metrics.sharpe_vs_g }}</td>
               <td>{{ row.metrics.whipsaws }}</td>
               {% for key in ["bh_c", "l2050", "always_g", "static_60_40"] %}
               <td>
@@ -545,6 +550,7 @@
         </article>
       </section>
     </main>
+    <footer id="snapshot-provenance" class="provenance-footer">Snapshot provenance loads with the build record.</footer>
   </div>
   <script src="vendor/plotly.min.js"></script>
   <script src="app.js"></script>
