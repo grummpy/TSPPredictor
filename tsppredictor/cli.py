@@ -40,6 +40,12 @@ def make_server(port: int) -> ThreadingHTTPServer:
 @app.callback()
 def main() -> None:
     """Educational TSP decision support. Not financial advice."""
+    from tsppredictor.provenance import require_snapshot_manifest
+
+    try:
+        require_snapshot_manifest()
+    except FileNotFoundError:
+        return
 
 
 @app.command("research-lab")
@@ -518,3 +524,33 @@ def dec01_addons(
         sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
         (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
     typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+
+@app.command("dec26-addons")
+def dec26_addons(
+    out: Path = typer.Option(Path("dec26-addons"), "--out", help="Local folder for the Dec 26 add-on pages."),
+) -> None:
+    """Write the Dec 26 offline add-on pages (IFT desk, vintage replay, weather map, journal, glidepath, and the rest)."""
+    from tsppredictor.dec26_pack import write_addon_pages
+
+    written = write_addon_pages(out)
+    typer.echo(f"Wrote {len(written)} files to {out} (nothing sent anywhere).")
+
+
+@app.command("lookahead-leak")
+def lookahead_leak(loc: int = typer.Option(400, help="Decision row whose future prices are poisoned.")) -> None:
+    """Lookahead Leak Detector: mutate future prices and assert past feature rows do not change."""
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.dec26_pack import lookahead_leak_detector
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+
+    def features_fn(px):
+        return build_features(px, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+
+    result = lookahead_leak_detector(features_fn, prices, loc=loc)
+    typer.echo(json.dumps(result, indent=2))
+    if not result["ok"]:
+        raise typer.Exit(code=1)

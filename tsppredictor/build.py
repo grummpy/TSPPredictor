@@ -88,6 +88,10 @@ def _log(message: str) -> None:
 
 def _dump(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(payload, dict) and "reproducibility" not in payload:
+        from tsppredictor.dec26_pack import stamp_report_payload
+
+        payload = stamp_report_payload(payload, seed=0)
     path.write_text(json.dumps(payload, separators=(",", ":")))
 
 
@@ -986,6 +990,9 @@ def run_build() -> dict:
         "price_profile_flags": price_profile["flags"],
         "elapsed_seconds": round(time.perf_counter() - started, 1),
     }
+    from tsppredictor.dec26_pack import lockfile_header
+
+    meta["reproducibility"] = lockfile_header(0)
     # Post-2008 slice note for the primary ensemble, already the daily window.
     today = {
         "schema_version": SCHEMA_VERSION,
