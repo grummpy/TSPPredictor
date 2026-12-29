@@ -713,3 +713,20 @@ def test_codex_r7_fixes(snap):
     clean = addon_model_drift_watchtower([0.65, 0.70, 0.60, 0.55], [1, 1, 1, 0])
     assert clean["settled_count"] == 4 and clean["unsettled_excluded"] == 0
     assert np.isfinite(clean["brier_score"]) and np.isfinite(clean["ece"])
+
+
+def test_codex_r8_fixes():
+    # iCalendar notifier rejects years that start before the calendar's observed coverage
+    from datetime import date as _date
+
+    from tsppredictor.connectors.dec28 import _default_calendar
+
+    cal = _default_calendar()
+    assert cal.first == _date(2003, 5, 31)
+    with pytest.raises(ValueError, match="before the TSP calendar's first observed date"):
+        icalendar_ift_cutoff_notifier(2003, calendar=cal)
+    with pytest.raises(ValueError):
+        icalendar_ift_cutoff_notifier(1999, calendar=cal)
+    # First fully covered year and the projection boundary still produce 12 events
+    assert icalendar_ift_cutoff_notifier(2004, calendar=cal)["event_count"] == 12
+    assert icalendar_ift_cutoff_notifier(2031, calendar=cal)["events"][-1]["next_reset_day"] == "2032-01-02"

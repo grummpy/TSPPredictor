@@ -700,6 +700,13 @@ def icalendar_ift_cutoff_notifier(
     # is_business_day() is False beyond the calendar's finite projection, so make sure
     # coverage reaches the January after the requested year before scanning for reset days.
     cal.next_business_day(date(int(year) + 1, 1, 31))
+    # is_business_day() is also False before the first observed share-price date, so a
+    # backward month-end search for a year that starts before coverage would never stop.
+    if date(int(year), 1, 1) < cal.first:
+        raise ValueError(
+            f"Year {int(year)} starts before the TSP calendar's first observed date "
+            f"{cal.first.isoformat()}; choose {cal.first.year + 1} or later."
+        )
     events = []
     dtstamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     for month in range(1, 13):
@@ -708,6 +715,11 @@ def icalendar_ift_cutoff_notifier(
         else:
             cursor = date(year, month + 1, 1) - timedelta(days=1)
         while not cal.is_business_day(cursor):
+            if cursor <= cal.first:
+                raise ValueError(
+                    f"No TSP business day found for {year}-{month:02d} on or after "
+                    f"{cal.first.isoformat()}."
+                )
             cursor -= timedelta(days=1)
         reset = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
         while not cal.is_business_day(reset):
