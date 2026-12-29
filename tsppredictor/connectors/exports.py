@@ -97,6 +97,24 @@ def export_parquet_archive(
     import pandas as pd
 
     ver = version or datetime.now(UTC).strftime("v%Y%m%dT%H%M%SZ")
+
+    def archive_name(name: object) -> str:
+        return "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(name))
+
+    # Validate before creating or writing anything. macOS volumes are usually
+    # case-insensitive and treat canonically equivalent Unicode names as equal.
+    import unicodedata
+
+    seen: dict[str, object] = {}
+    for name in frames:
+        safe = archive_name(name)
+        key = unicodedata.normalize("NFC", safe).casefold()
+        if key in seen:
+            raise ValueError(
+                f"Frames {seen[key]!r} and {name!r} map to the same archive filename {safe!r}; rename one of them."
+            )
+        seen[key] = name
+
     target = Path(out_dir) / ver
     target.mkdir(parents=True, exist_ok=True)
     engine = None
@@ -109,7 +127,7 @@ def export_parquet_archive(
             continue
     artifacts = []
     for name, df in frames.items():
-        safe = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(name))
+        safe = archive_name(name)
         frame = df if isinstance(df, pd.DataFrame) else pd.DataFrame(df)
         if engine:
             path = target / f"{safe}.parquet"

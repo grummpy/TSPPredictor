@@ -935,3 +935,39 @@ def test_codex_r9_internal_imports_resolve():
                 except ImportError:
                     missing.append(f"{path.relative_to(root)}:{node.lineno} {name}.{alias.name}")
     assert missing == []
+
+
+@pytest.mark.parametrize("use_csv", [False, True])
+def test_codex_r10_archive_rejects_filename_collisions(tmp_path, monkeypatch, use_csv):
+    import builtins
+
+    if use_csv:
+        real_import = builtins.__import__
+
+        def no_parquet(name, *args, **kwargs):
+            if name in ("pyarrow", "fastparquet"):
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", no_parquet)
+
+    frame = pd.DataFrame({"value": [1.0, 2.0]})
+    for second in ("features_daily", "FEATURES-DAILY".replace("-", " "), "Features_Daily"):
+        out = tmp_path / "collision"
+        with pytest.raises(ValueError, match="same archive filename"):
+            parquet_archive_exporter(
+                {"features/daily": frame, second: frame * 2, "other": frame},
+                out_dir=out,
+                version="v1",
+            )
+        assert not out.exists()
+
+    ok = parquet_archive_exporter(
+        {"features/daily": frame, "features/monthly": frame * 2},
+        out_dir=tmp_path / "distinct",
+        version="v1",
+    )
+    paths = [Path(a["path"]) for a in ok["artifacts"]]
+    assert len(set(paths)) == 2 and all(p.exists() for p in paths)
+    if use_csv:
+        assert all(a["format"] == "csv_fallback" for a in ok["artifacts"])
