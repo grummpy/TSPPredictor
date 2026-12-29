@@ -59,9 +59,9 @@ def check_yield_curve_interpolation(
     """Explicitly flag missing Treasury tenors instead of silently forward-filling across holidays."""
     df = frame.copy()
     if "date" in df.columns:
-        dates = pd.to_datetime(df["date"], errors="coerce")
+        dates = pd.Series(pd.to_datetime(df["date"], errors="coerce")).reset_index(drop=True)
     else:
-        dates = pd.to_datetime(df.index, errors="coerce")
+        dates = pd.Series(pd.to_datetime(df.index, errors="coerce")).reset_index(drop=True)
     present_tenors = [t for t in tenors if t in df.columns]
     missing_columns = [t for t in tenors if t not in df.columns]
     flagged_rows = []

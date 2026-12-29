@@ -512,21 +512,45 @@ def simulate_g_fund_safe_harbor(
     dd = 1.0 - (c / rolling_peak)
     sma = pd.Series(c).rolling(reentry_sma_days, min_periods=reentry_sma_days).mean().to_numpy()
 
+    cal = TSPCalendar(dates, project_years=1)
+    book = TransferBook(calendar=cal)
+    book.set_initial("civilian", "C")
     in_g = False
+    pending_in_g: bool | None = None
+    pending_post_date: date | None = None
     strat_eq = np.ones_like(c)
     bh_eq = np.ones_like(c)
     triggers = []
+    rejected_reentries = 0
 
     for i in range(1, len(c)):
         bh_eq[i] = bh_eq[i - 1] * (1.0 + c_ret[i])
+        # Earn return from close i-1 to close i under allocation active BEFORE close i
         strat_eq[i] = strat_eq[i - 1] * (1.0 + (g_ret[i] if in_g else c_ret[i]))
-        # Decide at close of day i for day i+1 (T+1 safe)
-        if not in_g and dd[i] >= drawdown:
-            in_g = True
-            triggers.append({"date": dates[i].date().isoformat(), "action": "move_to_G_safe_harbor", "c_drawdown": round(float(dd[i]), 4)})
-        elif in_g and np.isfinite(sma[i]) and c[i] > sma[i]:
-            in_g = False
-            triggers.append({"date": dates[i].date().isoformat(), "action": "reenter_C", "c_drawdown": round(float(dd[i]), 4)})
+        today_d = dates[i].date()
+        # Apply any transfer that posts at close of day i (first earns return on i+1)
+        if pending_in_g is not None and pending_post_date is not None and today_d >= pending_post_date:
+            in_g = pending_in_g
+            pending_in_g = None
+            pending_post_date = None
+        # Signal evaluated after close of day i (16:00 ET) -> posts at next TSP business day close (i+1)
+        if pending_in_g is None:
+            if not in_g and dd[i] >= drawdown:
+                req_dt = datetime(today_d.year, today_d.month, today_d.day, 16, 0, tzinfo=ET)
+                res = book.request("civilian", req_dt, "G")
+                if res.accepted:
+                    pending_in_g = True
+                    pending_post_date = res.posting_date
+                    triggers.append({"date": today_d.isoformat(), "posting_date": res.posting_date.isoformat(), "action": "move_to_G_safe_harbor", "c_drawdown": round(float(dd[i]), 4)})
+            elif in_g and np.isfinite(sma[i]) and c[i] > sma[i]:
+                req_dt = datetime(today_d.year, today_d.month, today_d.day, 16, 0, tzinfo=ET)
+                res = book.request("civilian", req_dt, "C")
+                if res.accepted:
+                    pending_in_g = False
+                    pending_post_date = res.posting_date
+                    triggers.append({"date": today_d.isoformat(), "posting_date": res.posting_date.isoformat(), "action": "reenter_C", "c_drawdown": round(float(dd[i]), 4)})
+                else:
+                    rejected_reentries += 1
 
     def _max_dd(eq: np.ndarray) -> float:
         pk = np.maximum.accumulate(eq)
@@ -544,6 +568,7 @@ def simulate_g_fund_safe_harbor(
         "start_date": dates[0].date().isoformat(),
         "end_date": dates[-1].date().isoformat(),
         "safe_harbor_moves": sum(1 for t in triggers if t["action"] == "move_to_G_safe_harbor"),
+        "rejected_reentries_ift_limit": rejected_reentries,
         "buy_and_hold_c": {"final_multiple": round(float(bh_eq[-1]), 4), "cagr": round(bh_cagr, 6), "max_drawdown": round(bh_mdd, 6)},
         "safe_harbor_strategy": {"final_multiple": round(float(strat_eq[-1]), 4), "cagr": round(st_cagr, 6), "max_drawdown": round(st_mdd, 6)},
         "drawdown_reduction": round(bh_mdd - st_mdd, 6),
@@ -684,8 +709,14 @@ def export_monthly_scorecard_csv(
         pk = np.maximum.accumulate(eq)
         return float(np.max(1.0 - eq / pk)) if len(eq) else 0.0
 
+    col_map = {"C": "C Fund", "S": "S Fund", "I": "I Fund", "F": "F Fund", "G": "G Fund"}
+    actual_hist = sum(
+        float(weights.get(k, 0.0)) * pd.to_numeric(hist[col], errors="coerce").fillna(0.0)
+        for k, col in col_map.items()
+        if col in hist.columns
+    )
     rows = [
-        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": round(actual_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["C Fund"]) * 60, 4), "turnover_pct": 0.0},
+        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": round(actual_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(actual_hist) * 100, 4), "turnover_pct": 0.0},
         {"month": str(ym)[:7], "portfolio": "60/40 C-F", "return_pct": round(bench_60_40 * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(0.6 * pd.to_numeric(hist["C Fund"], errors="coerce").fillna(0) + 0.4 * pd.to_numeric(hist["F Fund"], errors="coerce").fillna(0)) * 100, 4), "turnover_pct": 2.0},
         {"month": str(ym)[:7], "portfolio": "100% C Fund", "return_pct": round(c_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["C Fund"]) * 100, 4), "turnover_pct": 0.0},
         {"month": str(ym)[:7], "portfolio": "L-2040", "return_pct": round(l2040_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["L 2040"]) * 100, 4), "turnover_pct": 1.0},
@@ -1221,6 +1252,12 @@ def addon_withdrawal_sequence_simulator(
                     trad_draw = min(trad, rem_trad_net / (1.0 - tax_rate_trad))
                     trad -= trad_draw
                     tax_paid = trad_draw * tax_rate_trad
+                    net_from_trad = trad_draw - tax_paid
+                    unmet = max(0.0, gap - roth_draw - net_from_trad)
+                    if unmet > 0 and roth > 0:
+                        extra_roth = min(roth, unmet)
+                        roth -= extra_roth
+                        roth_draw += extra_roth
 
         total_taxes += tax_paid
         covered = pension_income + va_tax_free_income + roth_draw + (trad_draw - tax_paid)

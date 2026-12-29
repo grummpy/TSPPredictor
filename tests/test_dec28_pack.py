@@ -457,3 +457,42 @@ def test_connectors_all_10(tmp_path, snap):
     assert ics_path.exists()
     assert "BEGIN:VCALENDAR" in c10["ics_content"]
     assert "BEGIN:VEVENT" in c10["ics_content"]
+
+def test_codex_r1_fixes():
+    # 1. DatetimeIndex support in check_yield_curve_interpolation
+    idx_df = pd.DataFrame(
+        {"ust_3m": [4.5, np.nan], "ust_2y": [4.2, 4.1], "ust_10y": [4.3, 4.2]},
+        index=pd.to_datetime(["2026-11-25", "2026-11-26"]),
+    )
+    h15_res = check_yield_curve_interpolation(idx_df)
+    assert h15_res["flagged_row_count"] == 1
+    assert h15_res["flagged_rows"][0]["date"] == "2026-11-26"
+
+    # 2. Actual Mix drawdown reflects supplied weights (100% G should have 0% drawdown)
+    sc = export_monthly_scorecard_csv("2025-06", actual_weights={"G": 1.0, "C": 0.0, "S": 0.0, "I": 0.0, "F": 0.0})
+    actual_row = next(r for r in sc["rows"] if r["portfolio"] == "Actual Mix")
+    assert actual_row["trailing_12m_dd_pct"] == 0.0
+
+    # 3. pro_rata withdrawal covers remaining gap from Roth when Traditional caps out
+    sim = addon_withdrawal_sequence_simulator(
+        traditional_balance=10_000.0,
+        roth_balance=100_000.0,
+        annual_spending=108_000.0,
+        pension_income=0.0,
+        va_tax_free_income=0.0,
+        years=1,
+        nominal_return=0.0,
+        tax_rate_trad=0.18,
+        order="pro_rata",
+    )
+    assert sim["shortfall_year"] is None
+
+    # 4. Safe-harbor backtest delays switch to posting close (i+2 return) & enforces IFT budget
+    dates = pd.bdate_range("2024-01-02", periods=10)
+    # Day 1 drops 12% (signal at close day 1 -> posts close day 2 -> avoids day 3 drop, NOT day 2 drop)
+    c_vals = [100.0, 88.0, 80.0, 70.0, 70.0, 70.0, 70.0, 70.0, 70.0, 70.0]
+    g_vals = [10.0] * 10
+    toy = pd.DataFrame({"C": c_vals, "G": g_vals}, index=dates)
+    sh = simulate_g_fund_safe_harbor(drawdown=0.10, prices=toy, reentry_sma_days=5)
+    # Must still absorb day 2 drop (88 -> 80), then be in G by day 3 (so final multiple == 0.80, not 0.88)
+    assert sh["safe_harbor_strategy"]["final_multiple"] == pytest.approx(0.80, abs=1e-4)
