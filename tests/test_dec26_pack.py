@@ -251,13 +251,13 @@ def test_recovery_uses_months_after_the_recession(snap):
     # Both bundled recessions recover well after the NBER trough.
     c_gfc = ranks[("C", "2007-12")]
     assert c_gfc["trough"] == "2009-06"
-    assert c_gfc["months_to_recovery"] == 26 and c_gfc["recovery_month"] == "2011-04"
+    assert c_gfc["months_to_recovery"] == 36 and c_gfc["recovery_month"] == "2012-02"
     c_covid = ranks[("C", "2020-02")]
-    assert c_covid["months_to_recovery"] == 2 and c_covid["recovery_month"] == "2020-05"
+    assert c_covid["months_to_recovery"] == 4 and c_covid["recovery_month"] == "2020-07"
     c_dotcom = ranks[("C", "2001-03")]
     assert c_dotcom["months_to_recovery"] == 39 and c_dotcom["recovery_month"] == "2004-12"
     # Depth is still measured inside the recession window only.
-    assert c_gfc["depth"] == pytest.approx(-0.484344, abs=1e-6)
+    assert c_gfc["depth"] == pytest.approx(-0.487747, abs=1e-6)
 
 
 def test_recovery_stays_none_when_history_never_regains_peak():
@@ -380,3 +380,66 @@ def test_ift_budget_blocks_only_when_that_account_is_exhausted():
     )
     assert civ["allowed"] is False
     assert uni["allowed"] is True and uni["budget"]["unrestricted_remaining"] == 1
+
+
+def test_recovery_includes_initial_wealth_when_first_month_falls(snap):
+    monthly = pd.DataFrame(
+        {
+            "month": ["2020-02", "2020-03", "2020-04", "2020-05", "2020-06"],
+            "C Fund": [-10.0, -20.0, 10.0, 20.0, 10.0],
+        }
+    )
+    rows = [r for r in d.rankDrawdownRecoveryWindows(monthly) if r["fund"] == "C" and r["peak"] == "2020-02"]
+    assert len(rows) == 1
+    # Initial 1.0 -> Feb 0.9 -> Mar 0.72 -> Apr 0.792 -> May 0.9504 -> Jun 1.04544.
+    assert rows[0]["depth"] == pytest.approx(-0.28)
+    assert rows[0]["months_to_recovery"] == 3
+    assert rows[0]["recovery_month"] == "2020-06"
+
+    ranks = {(r["fund"], r["peak"]): r for r in d.rankDrawdownRecoveryWindows(snap.monthly)}
+    covid = ranks[("C", "2020-02")]
+    assert covid["depth"] == pytest.approx((1 - 0.0824) * (1 - 0.124) - 1, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "features_fn",
+    [
+        lambda px: px[["C"]].pct_change().shift(-1),
+        lambda px: px[["C"]].pct_change().shift(-2),
+        lambda px: pd.DataFrame({"C": px["C"].shift(-2) / px["C"].shift(-1) - 1}),
+        lambda px: pd.DataFrame({"C": px["C"].shift(-2) / px["S"].shift(-2)}),
+        lambda px: pd.DataFrame({"C": px["C"].shift(-1)}),
+    ],
+)
+def test_lookahead_detector_finds_future_returns_and_ratios(features_fn):
+    index = pd.bdate_range("2026-01-01", periods=40)
+    steps = np.arange(len(index), dtype=float)
+    prices = pd.DataFrame({"C": 100 + steps * 0.7 + np.sin(steps), "S": 50 + steps * 0.3}, index=index)
+    original = prices.copy(deep=True)
+    result = d.lookahead_leak_detector(features_fn, prices, loc=20)
+    assert result["ok"] is False, result
+    assert result["changed"] == ["C"]
+    assert d.lookahead_leak_detector(features_fn, prices, loc=20) == result
+    pd.testing.assert_frame_equal(prices, original)
+
+
+def test_lookahead_detector_preserves_causal_features_and_last_row():
+    index = pd.bdate_range("2026-01-01", periods=40)
+    prices = pd.DataFrame({"C": np.arange(100, 140), "S": np.arange(50, 90)}, index=index)
+
+    def causal(px):
+        return pd.DataFrame({"C": px["C"].pct_change(), "S": px["S"].rolling(5).mean()})
+
+    assert d.lookahead_leak_detector(causal, prices, loc=20)["ok"] is True
+    seen = []
+
+    def record(px):
+        seen.append(px.copy())
+        return causal(px)
+
+    d.lookahead_leak_detector(record, prices, loc=20)
+    for frame in seen[1:]:
+        pd.testing.assert_frame_equal(frame.iloc[:21].astype(float), prices.iloc[:21].astype(float))
+
+    result = d.lookahead_leak_detector(lambda px: px[["C"]].pct_change().shift(-2), prices, loc=39)
+    assert result["ok"] is True

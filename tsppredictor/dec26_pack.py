@@ -541,7 +541,8 @@ def rankDrawdownRecoveryWindows(fundSeries) -> list[dict]:
             wealth_path = np.cumprod(1.0 + np.where(np.isfinite(path_rets), path_rets / 100.0, 0.0))
             in_window = np.array([m <= end for m in path_months], dtype=bool)
             wealth = wealth_path[in_window]
-            peak_w = np.maximum.accumulate(wealth)
+            # Start at wealth 1.0 before the first month's return, without changing month offsets.
+            peak_w = np.maximum.accumulate(np.maximum(wealth, 1.0))
             dd = wealth / peak_w - 1.0
             depth = float(dd.min())
             trough_pos = int(np.argmin(dd))
@@ -930,21 +931,40 @@ def lookahead_leak_detector(features_fn, prices: pd.DataFrame, loc: int = 400) -
     """Mutate future price rows and assert past feature rows do not change."""
     full = features_fn(prices)
     stamp = prices.index[loc]
-    poisoned = prices.copy()
-    poisoned.iloc[loc + 1 :] = poisoned.iloc[loc + 1 :] * 1.5
-    after = features_fn(poisoned)
     left = full.loc[stamp]
-    right = after.loc[stamp]
+
+    # Keep the uniform probe, and add independent row and fund changes so that
+    # leaked future returns and cross-fund ratios cannot cancel the perturbation.
+    source = prices
+    if any(pd.api.types.is_integer_dtype(dtype) for dtype in prices.dtypes):
+        source = prices.astype(float)
+    uniform = source.copy()
+    uniform.iloc[loc + 1 :] = uniform.iloc[loc + 1 :] * 1.5
+    probes = [uniform]
+    future_count = max(0, len(prices) - (loc + 1))
+    if future_count:
+        varied = source.copy()
+        rng = np.random.default_rng(20261226)
+        factors = rng.uniform(0.65, 1.85, size=(future_count, prices.shape[1]))
+        future = prices.iloc[loc + 1 :].to_numpy(dtype=float) * factors
+        if any(pd.api.types.is_integer_dtype(dtype) for dtype in varied.dtypes):
+            varied = varied.astype(float)
+        varied.iloc[loc + 1 :] = future
+        probes.append(varied)
+
     changed = []
-    for col in left.index.intersection(right.index):
-        a, b = left[col], right[col]
-        if pd.isna(a) and pd.isna(b):
-            continue
-        try:
-            if not np.isclose(float(a), float(b), rtol=1e-8, atol=1e-8, equal_nan=True):
-                changed.append(col)
-        except (TypeError, ValueError):
-            if a != b:
+    for poisoned in probes:
+        after = features_fn(poisoned)
+        right = after.loc[stamp]
+        for col in left.index.intersection(right.index):
+            a, b = left[col], right[col]
+            if pd.isna(a) and pd.isna(b):
+                continue
+            try:
+                differs = not np.isclose(float(a), float(b), rtol=1e-8, atol=1e-8, equal_nan=True)
+            except (TypeError, ValueError):
+                differs = a != b
+            if differs and col not in changed:
                 changed.append(col)
     return {"ok": not changed, "as_of": str(pd.Timestamp(stamp).date()), "changed": changed, "loc": loc}
 
