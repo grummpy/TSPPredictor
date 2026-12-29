@@ -442,7 +442,12 @@ def checkIftBudgetRemaining(month, tradeLog, account=None) -> dict:
 
 
 def simulateCutoffDelayImpact(signals, prices) -> dict:
-    """Basis-point drag of T+1 (after-noon / next session) execution versus same-day close."""
+    """Basis-point drag of T+1 (after-noon / next session) execution versus same-day close.
+
+    Both paths are valued through the close two sessions after the signal. During the
+    waiting session, the delayed path holds the optional from_fund, or cash if omitted.
+    Each signal is an independent scenario, and the scenarios are compounded.
+    """
     px = prices.copy()
     if not isinstance(px.index, pd.DatetimeIndex):
         px.index = pd.to_datetime(px.index)
@@ -462,8 +467,18 @@ def simulateCutoffDelayImpact(signals, prices) -> dict:
         p2 = float(px[fund].iloc[loc + 2])
         if not all(np.isfinite(v) and v > 0 for v in (p0, p1, p2)):
             continue
-        same *= p1 / p0
-        delayed *= p2 / p1
+        waiting = 1.0
+        from_fund = sig.get("from_fund") if isinstance(sig, Mapping) else None
+        if from_fund is not None:
+            if from_fund not in px.columns:
+                continue
+            h0 = float(px[from_fund].iloc[loc])
+            h1 = float(px[from_fund].iloc[loc + 1])
+            if not all(np.isfinite(v) and v > 0 for v in (h0, h1)):
+                continue
+            waiting = h1 / h0
+        same *= p2 / p0
+        delayed *= waiting * (p2 / p1)
         n += 1
     drag = (same - delayed) * 10000.0
     return {
@@ -471,7 +486,11 @@ def simulateCutoffDelayImpact(signals, prices) -> dict:
         "same_day_wealth": round(same, 6),
         "next_session_wealth": round(delayed, 6),
         "drag_bps": round(float(drag), 2),
-        "note": "Same-day uses the signal-date close to the next close; T+1 uses the following session. Not advice.",
+        "note": (
+            "Independent two-session scenarios: both paths end at the close two sessions after the signal. "
+            "Same-day buys at the signal-date close; T+1 buys at the next close and meanwhile holds "
+            "from_fund, or cash when from_fund is omitted. Not advice."
+        ),
     }
 
 

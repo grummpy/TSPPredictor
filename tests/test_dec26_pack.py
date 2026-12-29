@@ -443,3 +443,51 @@ def test_lookahead_detector_preserves_causal_features_and_last_row():
 
     result = d.lookahead_leak_detector(lambda px: px[["C"]].pct_change().shift(-2), prices, loc=39)
     assert result["ok"] is True
+
+@pytest.mark.parametrize(
+    ("values", "same", "delayed"),
+    [
+        ([100.0, 110.0, 121.0], 1.21, 1.10),
+        ([100.0, 90.0, 81.0], 0.81, 0.90),
+        ([100.0, 100.0, 105.0], 1.05, 1.05),
+    ],
+)
+def test_cutoff_delay_compares_paths_through_common_final_close(values, same, delayed):
+    prices = pd.DataFrame({"C": values}, index=pd.bdate_range("2026-03-02", periods=3))
+    result = d.simulateCutoffDelayImpact([{"date": "2026-03-02", "fund": "C"}], prices)
+    assert result["n_signals"] == 1
+    assert result["same_day_wealth"] == pytest.approx(same)
+    assert result["next_session_wealth"] == pytest.approx(delayed)
+    assert result["drag_bps"] == pytest.approx((same - delayed) * 10000)
+
+
+def test_cutoff_delay_keeps_previous_fund_during_waiting_session():
+    prices = pd.DataFrame(
+        {"C": [100.0, 110.0, 121.0], "F": [50.0, 51.0, 40.0]},
+        index=pd.bdate_range("2026-03-02", periods=3),
+    )
+    result = d.simulateCutoffDelayImpact(
+        [{"date": "2026-03-02", "fund": "C", "from_fund": "F"}], prices
+    )
+    assert result["n_signals"] == 1
+    assert result["same_day_wealth"] == pytest.approx(1.21)
+    assert result["next_session_wealth"] == pytest.approx(1.02 * 1.10)
+    assert result["drag_bps"] == pytest.approx(880.0)
+
+    unchanged = d.simulateCutoffDelayImpact(
+        [{"date": "2026-03-02", "fund": "C", "from_fund": "C"}], prices
+    )
+    assert unchanged["same_day_wealth"] == unchanged["next_session_wealth"]
+    assert unchanged["drag_bps"] == 0
+
+    prices.iloc[0, 1] = np.nan
+    missing = d.simulateCutoffDelayImpact(
+        [
+            {"date": "2026-03-02", "fund": "C", "from_fund": "F"},
+            {"date": "2026-03-02", "fund": "C", "from_fund": "unknown"},
+            {"date": "2026-03-03", "fund": "C"},
+        ],
+        prices,
+    )
+    assert missing["n_signals"] == 0
+    assert missing["same_day_wealth"] == missing["next_session_wealth"] == 1.0
