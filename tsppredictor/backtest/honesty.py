@@ -209,8 +209,14 @@ def audit_backtest_t_plus_1_slippage(
         req_pos = int(idx.searchsorted(req_day, side="left"))
         post_pos = int(idx.searchsorted(post_ts, side="left"))
         req_px = float(prices[to_fund].iloc[req_pos]) if (to_fund in prices.columns and req_pos < len(idx)) else None
+        if req_px is not None and not (np.isfinite(req_px) and req_px > 0):
+            req_px = None
         price_unavailable = not (to_fund in prices.columns and post_pos < len(idx))
         fill_px = float(prices[to_fund].iloc[post_pos]) if not price_unavailable else None
+        # A posting row that exists but holds a missing/invalid fund price is still unavailable.
+        if fill_px is not None and not (np.isfinite(fill_px) and fill_px > 0):
+            price_unavailable = True
+            fill_px = None
         if price_unavailable:
             violations += 1
         if fill_px is not None and slippage_bps:

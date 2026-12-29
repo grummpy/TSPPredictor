@@ -675,3 +675,41 @@ def test_codex_r6_fixes(tmp_path):
     assert dec["month"] == "2031-12"
     assert dec["next_reset_day"] == "2032-01-02"
     assert (tmp_path / "cutoffs_2031.ics").exists()
+
+
+def test_codex_r7_fixes(snap):
+    # 1. Slippage audit rejects a posting row whose destination fund price is missing
+    from tsppredictor.backtest.honesty import audit_backtest_t_plus_1_slippage
+
+    prices = snap.daily.copy()
+    c_col = "C Fund" if "C Fund" in prices.columns else "C"
+    post_day = prices.index[-3]
+    req_day = prices.index[-4]
+    prices.loc[post_day, c_col] = np.nan
+    reqs = [{"requested_at": f"{req_day.date().isoformat()}T16:00:00-05:00", "from_fund": "G", "to_fund": "C"}]
+    aud = audit_backtest_t_plus_1_slippage(reqs, prices.rename(columns={c_col: "C"}) if c_col != "C" else prices)
+    row = aud["audited_switches"][0]
+    assert row["required_posting_date"] == post_day.date().isoformat()
+    assert row["price_unavailable"] is True
+    assert row["execution_price"] is None and row["execution_slippage"] is None
+    assert aud["passed"] is False
+
+    # Intact prices still pass
+    ok = audit_backtest_t_plus_1_slippage(reqs, snap.daily.rename(columns={c_col: "C"}) if c_col != "C" else snap.daily)
+    assert ok["passed"] is True and ok["audited_switches"][0]["execution_price"] is not None
+
+    # 2. Drift watchtower ignores unsettled (NaN) predictions
+    probs = [np.nan] * 89 + [1.0]
+    drift = addon_model_drift_watchtower(probs, [0] * 90)
+    assert drift["settled_count"] == 1 and drift["unsettled_excluded"] == 89
+    assert drift["brier_score"] == pytest.approx(1.0)
+    assert drift["ece"] == pytest.approx(1.0)
+    assert drift["status"] == "retrain_warranted" and drift["retrain_recommended"] is True
+
+    none_settled = addon_model_drift_watchtower([np.nan, np.nan], [1, 0])
+    assert none_settled["status"] == "insufficient_data"
+    assert none_settled["brier_score"] is None and none_settled["ece"] is None
+
+    clean = addon_model_drift_watchtower([0.65, 0.70, 0.60, 0.55], [1, 1, 1, 0])
+    assert clean["settled_count"] == 4 and clean["unsettled_excluded"] == 0
+    assert np.isfinite(clean["brier_score"]) and np.isfinite(clean["ece"])

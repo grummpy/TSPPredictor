@@ -1236,6 +1236,26 @@ def addon_model_drift_watchtower(
         raise ValueError("probabilities and outcomes must have equal non-zero length")
     tail_p = probs[-window:]
     tail_y = y[-window:]
+    window_rows = len(tail_p)
+    # Unscored rows (NaN probabilities from walk-forward models) and unsettled outcomes
+    # are excluded pairwise so they neither poison Brier nor dilute ECE.
+    settled = np.isfinite(tail_p) & np.isfinite(tail_y)
+    tail_p = tail_p[settled]
+    tail_y = tail_y[settled]
+    if len(tail_p) == 0:
+        return {
+            "addon": "model_drift_watchtower",
+            "window": min(int(window), len(probs)),
+            "settled_count": 0,
+            "unsettled_excluded": int(window_rows),
+            "brier_score": None,
+            "ece": None,
+            "brier_threshold": float(brier_threshold),
+            "ece_threshold": float(ece_threshold),
+            "retrain_recommended": False,
+            "status": "insufficient_data",
+            "not_advice": NOT_ADVICE,
+        }
     brier = float(np.mean((tail_p - tail_y) ** 2))
     # 5-bin Expected Calibration Error (ECE)
     bins = np.linspace(0.0, 1.0, 6)
@@ -1248,6 +1268,8 @@ def addon_model_drift_watchtower(
     return {
         "addon": "model_drift_watchtower",
         "window": min(int(window), len(probs)),
+        "settled_count": int(len(tail_p)),
+        "unsettled_excluded": int(window_rows - len(tail_p)),
         "brier_score": round(brier, 6),
         "ece": round(ece, 6),
         "brier_threshold": float(brier_threshold),
