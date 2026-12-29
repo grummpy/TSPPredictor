@@ -730,3 +730,208 @@ def test_codex_r8_fixes():
     # First fully covered year and the projection boundary still produce 12 events
     assert icalendar_ift_cutoff_notifier(2004, calendar=cal)["event_count"] == 12
     assert icalendar_ift_cutoff_notifier(2031, calendar=cal)["events"][-1]["next_reset_day"] == "2032-01-02"
+
+
+def test_codex_r9_feature_functions_use_default_snapshot(snap):
+    as_of = snap.daily.index[-1].date().isoformat()
+    ranked = rank_feature_stability_by_decade()
+    assert ranked["feature_count"] > 0
+    assert ranked["rankings"]
+
+    drivers = summarize_ensemble_drivers(as_of)
+    assert drivers["effective_date"] == as_of
+    assert 1 <= len(drivers["top_drivers"]) <= 3
+    assert drivers["summary"]
+
+
+def test_codex_r9_other_default_data_paths(tmp_path, monkeypatch, snap):
+    from tsppredictor.connectors.alfred import parse_observations
+    from tsppredictor.vintage_replay import replay
+
+    monkeypatch.setattr("tsppredictor.paths.user_dir", lambda: tmp_path)
+
+    valid = snap.bls.dropna(subset=["cpi_u_sa"])
+    month = str(valid["month"].iloc[-2])[:7]
+    value = float(valid["cpi_u_sa"].iloc[-2])
+    cached = {
+        "CPIAUCSL": parse_observations({
+            "observations": [{"date": f"{month}-01", "value": str(value - 0.5), "realtime_start": f"{month}-28"}]
+        })
+    }
+    monkeypatch.setattr("tsppredictor.connectors.alfred.cache_dir", lambda: tmp_path / "cache")
+    cache = tmp_path / "cache" / "alfred"
+    cache.mkdir(parents=True)
+    cached["CPIAUCSL"].to_csv(cache / "CPIAUCSL_first_print.csv", index=False)
+
+    drift = audit_alfred_revision_drift("CPIAUCSL")
+    assert drift["available"] is True and drift["overlap_count"] == 1
+    assert drift["mean_revision"] == pytest.approx(0.5, abs=1e-4)
+
+    replayed = replay()
+    assert replayed["available"] is True and replayed["rows"]
+
+    day = snap.daily.index[-5]
+    csv_path = tmp_path / "prices.csv"
+    csv_path.write_text(
+        f"Date,G Fund,C Fund\n{day.date().isoformat()},{float(snap.daily.loc[day, 'G'])},{float(snap.daily.loc[day, 'C'])}\n",
+        encoding="utf-8",
+    )
+    verified = tsp_share_price_csv_verifier(csv_path)
+    assert verified["verified"] is True and verified["compared_cells"] == 2
+
+    atlas = addon_bond_vs_equity_regime_atlas()
+    assert atlas["observations"] > 0 and atlas["regimes"]
+
+
+def test_codex_r9_default_cli(tmp_path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr("tsppredictor.paths.user_dir", lambda: tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(app, ["dec28", "--out-dir", str(tmp_path / "dec28")])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "dec28").is_dir()
+
+    dist = tmp_path / "dist"
+    (dist / "data").mkdir(parents=True)
+    previous = {"fund": "G", "stance": "defensive"}
+    (dist / "data" / "today.json").write_text(_json.dumps(previous), encoding="utf-8")
+    monkeypatch.setenv("TSP_DIST_DIR", str(dist))
+
+    import os as _os
+
+    seen = []
+
+    def fake_build():
+        seen.append(_os.environ.get("TSP_DIST_DIR"))
+        return {
+            "today": {"fund": "C", "stance": "risk-on"},
+            "meta": {"data_as_of": "2026-10-02"},
+            "dist": seen[-1],
+        }
+
+    monkeypatch.setattr("tsppredictor.build.run_build", fake_build)
+    diff = runner.invoke(app, ["build", "--diff"])
+    assert diff.exit_code == 0, diff.output
+    assert "Changed: YES" in diff.output
+    assert seen[-1] != str(dist)
+    assert _os.environ["TSP_DIST_DIR"] == str(dist)
+    assert _json.loads((dist / "data" / "today.json").read_text(encoding="utf-8")) == previous
+
+    normal = runner.invoke(app, ["build"])
+    assert normal.exit_code == 0, normal.output
+    assert "signal C" in normal.output
+
+
+def test_codex_r9_enabled_connectors_with_fake_sessions(monkeypatch):
+    from tsppredictor.connectors import dec28 as connectors
+
+    class Response:
+        def __init__(self, payload=None, text="", status_code=200):
+            self.payload = payload
+            self.text = text
+            self.status_code = status_code
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class Session:
+        def __init__(self, response):
+            self.response = response
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            return self.response(url) if callable(self.response) else self.response
+
+        def post(self, url, **kwargs):
+            self.calls.append(url)
+            return self.response(url) if callable(self.response) else self.response
+
+    monkeypatch.delenv("BLS_API_KEY", raising=False)
+    bls = connectors.bls_public_api_macro_adapter(
+        enabled=True,
+        session=Session(Response({"Results": {"series": [{"seriesID": "CUSR0000SA0", "data": [
+            {"year": "2026", "period": "M11", "value": "320.5"},
+            {"year": "2026", "period": "M13", "value": "319.0"},
+            {"year": "2026", "period": "M10", "value": "-"},
+        ]}]}})),
+    )
+    assert bls["enabled"] is True and bls["row_count"] == 1
+
+    treasury = connectors.treasury_fiscal_data_yield_adapter(
+        enabled=True,
+        session=Session(Response({"data": [
+            {"record_date": "2026-11-30", "security_desc": "Treasury Notes", "avg_interest_rate_amt": "4.15"},
+            {"record_date": "2026-11-30", "avg_interest_rate_amt": "null"},
+        ]})),
+    )
+    assert treasury["enabled"] is True and treasury["row_count"] == 1
+
+    vix = connectors.cboe_vix_term_structure_reader(
+        enabled=True,
+        session=Session(lambda url: Response(text=(
+            "Date,Close\n2026-12-01,18.0\n2026-12-02,25.0\n" if "VIX3M" in url
+            else "Date,Close\n2026-12-01,14.0\n2026-12-02,28.0\n"
+        ))),
+    )
+    assert vix["latest"]["term_structure"] == "backwardation"
+
+    payload = build_decker_hud_payload("2026-12-28", {"C": 60, "G": 40}, {"C": 95.2, "G": 18.5}, total_value=250_000)
+    hud = connectors.decker_hud_net_worth_bridge(payload, enabled=True, session=Session(Response({"ok": True})))
+    assert hud["enabled"] is True and hud["sent"] is True
+
+    regional = connectors.ism_pmi_regional_fed_scraper(
+        enabled=True,
+        session=Session(Response(text="date,headline\n2026-11-01,4.2\n2026-12-01,-2.1\n")),
+    )
+    assert regional["row_count"] == 6
+
+    monkeypatch.setenv("FRED_API_KEY", "test-placeholder")
+    credit = connectors.credit_spread_hy_oas_connector(
+        enabled=True,
+        session=Session(Response({"observations": [
+            {"date": "2026-12-01", "value": "3.1"},
+            {"date": "2026-12-02", "value": "."},
+            {"date": "2026-12-03", "value": "5.2"},
+        ]})),
+    )
+    assert credit["latest"]["regime"] == "credit_stress"
+
+
+def test_codex_r9_internal_imports_resolve():
+    import ast as _ast
+    import importlib as _importlib
+
+    import tsppredictor
+
+    root = Path(tsppredictor.__file__).resolve().parent.parent
+    files = [root / "tsppredictor" / "dec28_pack.py", *sorted((root / "tsppredictor" / "connectors").glob("*.py"))]
+    missing = []
+    for path in files:
+        package = ".".join(path.relative_to(root).with_suffix("").parts[:-1])
+        tree = _ast.parse(path.read_text(encoding="utf-8"))
+        for node in _ast.walk(tree):
+            if not isinstance(node, _ast.ImportFrom):
+                continue
+            name = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                if node.level > 1:
+                    parts = parts[: -(node.level - 1)]
+                name = ".".join(parts + ([name] if name else []))
+            if name != "tsppredictor" and not name.startswith("tsppredictor."):
+                continue
+            module = _importlib.import_module(name)
+            for alias in node.names:
+                if alias.name == "*" or hasattr(module, alias.name):
+                    continue
+                try:
+                    _importlib.import_module(f"{name}.{alias.name}")
+                except ImportError:
+                    missing.append(f"{path.relative_to(root)}:{node.lineno} {name}.{alias.name}")
+    assert missing == []

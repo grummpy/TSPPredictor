@@ -628,10 +628,10 @@ def rank_feature_stability_by_decade(
     px = _load_daily_prices(prices)
     if features is None:
         from tsppredictor.data.snapshot import load_snapshot
-        from tsppredictor.features.pipeline import build_daily_features
+        from tsppredictor.features.pipeline import build_features
 
         snap = load_snapshot()
-        features = build_daily_features(snap.daily, snap.h15, snap.bls, snap.gpr_daily)
+        features = build_features(snap.daily, snap.h15, snap.bls, snap.gpr_daily, snap.events)
 
     fwd_c_minus_g = (px["C"].shift(-21) / px["C"] - 1.0) - (px["G"].shift(-21) / px["G"] - 1.0)
     aligned = features.join(fwd_c_minus_g.rename("target_21d_excess"), how="inner")
@@ -805,10 +805,10 @@ def summarize_ensemble_drivers(
     """Return the top 3 macro and momentum features driving today's ensemble score in plain English."""
     if features is None:
         from tsppredictor.data.snapshot import load_snapshot
-        from tsppredictor.features.pipeline import build_daily_features
+        from tsppredictor.features.pipeline import build_features
 
         snap = load_snapshot()
-        features = build_daily_features(snap.daily, snap.h15, snap.bls, snap.gpr_daily)
+        features = build_features(snap.daily, snap.h15, snap.bls, snap.gpr_daily, snap.events)
 
     target = pd.Timestamp(str(as_of_date)[:10])
     idx = pd.DatetimeIndex(features.index)
