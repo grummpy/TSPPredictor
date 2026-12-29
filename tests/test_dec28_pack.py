@@ -971,3 +971,60 @@ def test_codex_r10_archive_rejects_filename_collisions(tmp_path, monkeypatch, us
     assert len(set(paths)) == 2 and all(p.exists() for p in paths)
     if use_csv:
         assert all(a["format"] == "csv_fallback" for a in ok["artifacts"])
+
+
+def test_codex_r11_slippage_uses_simulated_fill_date():
+    from tsppredictor.backtest.honesty import audit_backtest_t_plus_1_slippage
+
+    idx = pd.to_datetime(["2024-06-03", "2024-06-04", "2024-06-05", "2024-06-06"])
+    px = pd.DataFrame({"C": [100.0, 102.0, 110.0, np.nan]}, index=idx)
+    base = {"requested_at": "2024-06-03T14:00:00-04:00", "from_fund": "G", "to_fund": "C"}
+
+    default = audit_backtest_t_plus_1_slippage([base], px)
+    assert default["passed"] is True
+    assert default["audited_switches"][0]["execution_price"] == pytest.approx(102.0)
+
+    later = audit_backtest_t_plus_1_slippage(
+        [{**base, "simulated_fill_date": "2024-06-05"}], px, slippage_bps=10
+    )
+    row = later["audited_switches"][0]
+    assert later["passed"] is True
+    assert row["required_posting_date"] == "2024-06-04"
+    assert row["simulated_fill_date"] == "2024-06-05"
+    assert row["execution_price"] == pytest.approx(110.0 * 1.001)
+    assert row["execution_slippage"] == pytest.approx(0.1011)
+
+    for fill_day in ("2024-06-06", "2024-06-07"):
+        missing = audit_backtest_t_plus_1_slippage(
+            [{**base, "simulated_fill_date": fill_day}], px
+        )
+        assert missing["passed"] is False
+        assert missing["audited_switches"][0]["price_unavailable"] is True
+        assert missing["audited_switches"][0]["execution_price"] is None
+
+    # A fill date absent from the price history must not borrow a later day's price.
+    from tsppredictor.calendar import TSPCalendar
+
+    weekend = pd.DataFrame(
+        {"C": [100.0, 102.0, 110.0, 112.0]},
+        index=pd.to_datetime(["2024-06-06", "2024-06-07", "2024-06-10", "2024-06-11"]),
+    )
+    friday = {"requested_at": "2024-06-06T14:00:00-04:00", "from_fund": "G", "to_fund": "C"}
+    gap = audit_backtest_t_plus_1_slippage(
+        [{**friday, "simulated_fill_date": "2024-06-08"}], weekend
+    )
+    assert gap["passed"] is False
+    assert gap["audited_switches"][0]["price_unavailable"] is True
+
+    cal = TSPCalendar(idx)
+    sparse = px.drop(pd.Timestamp("2024-06-04"))
+    gap_required = audit_backtest_t_plus_1_slippage([base], sparse, calendar=cal)
+    assert gap_required["passed"] is False
+    assert gap_required["audited_switches"][0]["price_unavailable"] is True
+
+    # An available later fill can still be priced when the original posting price is absent.
+    later_with_gap = audit_backtest_t_plus_1_slippage(
+        [{**base, "simulated_fill_date": "2024-06-05"}], sparse, calendar=cal
+    )
+    assert later_with_gap["passed"] is True
+    assert later_with_gap["audited_switches"][0]["execution_price"] == pytest.approx(110.0)

@@ -207,11 +207,15 @@ def audit_backtest_t_plus_1_slippage(
         to_fund = str(req["to_fund"]).upper()
         req_day = pd.Timestamp(dt.date())
         req_pos = int(idx.searchsorted(req_day, side="left"))
-        post_pos = int(idx.searchsorted(post_ts, side="left"))
+        # Delayed and early simulated fills are priced on the date the simulation
+        # reports. Do not substitute a price from a different trading day.
+        execution_day = pd.Timestamp(sim_ts.date())
+        post_pos = int(idx.searchsorted(execution_day, side="left"))
+        execution_day_present = post_pos < len(idx) and pd.Timestamp(idx[post_pos]).normalize() == execution_day
         req_px = float(prices[to_fund].iloc[req_pos]) if (to_fund in prices.columns and req_pos < len(idx)) else None
         if req_px is not None and not (np.isfinite(req_px) and req_px > 0):
             req_px = None
-        price_unavailable = not (to_fund in prices.columns and post_pos < len(idx))
+        price_unavailable = not (to_fund in prices.columns and execution_day_present)
         fill_px = float(prices[to_fund].iloc[post_pos]) if not price_unavailable else None
         # A posting row that exists but holds a missing/invalid fund price is still unavailable.
         if fill_px is not None and not (np.isfinite(fill_px) and fill_px > 0):
