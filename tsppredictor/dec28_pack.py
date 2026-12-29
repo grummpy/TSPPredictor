@@ -844,7 +844,12 @@ def addon_ift_preflight_checklist(
 ) -> dict:
     """Interactive 5-step local checklist verifying IFTs, cutoff, regime consensus, and journal note."""
     dt = datetime.fromisoformat(as_of) if isinstance(as_of, str) else as_of
-    rem = remaining_ifts_this_month(dt, entries=entries, calendar=calendar)
+    # TSP counts transfers against the month they post in, not the month they are
+    # requested (rules/ift.py::TransferBook.request). An after-noon request on the
+    # last business day of a month posts in the next month's fresh budget.
+    cal = calendar or _default_calendar()
+    posting = cal.posting_date(dt)
+    rem = remaining_ifts_this_month(posting, entries=entries, calendar=cal)
     cutoff = ift_cutoff_countdown_banner(dt, calendar=calendar)
     meter = ensemble_disagreement_meter(dict(votes))
     fund = proposed_fund.strip().upper()
@@ -862,6 +867,8 @@ def addon_ift_preflight_checklist(
     return {
         "addon": "ift_preflight_checklist",
         "proposed_fund": fund,
+        "posting_date": posting.isoformat(),
+        "budget_month": rem["month"],
         "ready": all(s["passed"] for s in steps),
         "steps": steps,
         "not_advice": NOT_ADVICE,
@@ -1000,13 +1007,17 @@ def addon_drawdown_stress_test_lab(
         pk = eq.cummax()
         dd = 1.0 - eq / pk
         mdd = float(dd.max())
-        trough_date = dd.idxmax().date().isoformat()
+        trough_idx = dd.idxmax()
+        trough_date = trough_idx.date().isoformat()
+        # Dollar loss is measured from the running peak balance at the trough, not
+        # from starting capital: gains before the peak raise the dollars at risk.
+        dollar_loss = float(portfolio_value) * float(pk.loc[trough_idx] - eq.loc[trough_idx])
         scenarios.append({
             "episode": name,
             "start": sub.index[0].date().isoformat(),
             "end": sub.index[-1].date().isoformat(),
             "max_drawdown_pct": round(mdd * 100, 2),
-            "dollar_peak_to_trough": round(portfolio_value * mdd, 2),
+            "dollar_peak_to_trough": round(dollar_loss, 2),
             "trough_date": trough_date,
             "period_return_pct": round((float(eq.iloc[-1]) - 1.0) * 100, 2),
         })

@@ -586,3 +586,52 @@ def test_codex_r4_fixes(tmp_path, monkeypatch, snap):
     atlas = addon_bond_vs_equity_regime_atlas(prices=px, h15=h15_inv)
     regimes = {r["regime"] for r in atlas["regimes"]}
     assert regimes == {"flat_or_inverted_curve"}
+
+
+def test_codex_r5_fixes(tmp_path, monkeypatch, snap):
+    # 1. Pre-flight checklist budgets the proposed transfer by its posting month
+    from datetime import date as _date
+
+    from tsppredictor.dec28_pack import _default_calendar
+    from tsppredictor.journal_insights import record_ift
+
+    cal = _default_calendar()
+    afternoon = datetime(2026, 12, 31, 14, 0, tzinfo=ET)
+    morning = datetime(2026, 12, 31, 10, 0, tzinfo=ET)
+    assert cal.posting_date(afternoon).month == 1 and cal.posting_date(afternoon).year == 2027
+    assert cal.posting_date(morning) == _date(2026, 12, 31)
+
+    votes = {"rules": "C", "ml": "C", "regimes": "C"}
+    entries = [
+        {"date": "2026-12-03", "fund": "C", "initial": True},
+        {"date": "2026-12-10", "fund": "S"},
+        {"date": "2026-12-18", "fund": "C"},
+    ]
+    late = addon_ift_preflight_checklist(afternoon, "C", votes, "Trend confirmed.", entries=entries, calendar=cal)
+    assert late["steps"][0]["passed"] is True
+    assert late["budget_month"] == "2027-01"
+    assert late["posting_date"] == cal.posting_date(afternoon).isoformat()
+    early = addon_ift_preflight_checklist(morning, "C", votes, "Trend confirmed.", entries=entries, calendar=cal)
+    assert early["steps"][0]["passed"] is False
+    assert early["budget_month"] == "2026-12"
+
+    # Same rule when the budget comes from the recorded IFT diary
+    monkeypatch.setattr("tsppredictor.paths.user_dir", lambda: tmp_path)
+    record_ift(tmp_path, when=_date(2026, 12, 10), from_mix="G", to_mix="C", reason="Move 1")
+    record_ift(tmp_path, when=_date(2026, 12, 18), from_mix="C", to_mix="S", reason="Move 2")
+    late_diary = addon_ift_preflight_checklist(afternoon, "C", votes, "Trend confirmed.", calendar=cal)
+    assert late_diary["steps"][0]["passed"] is True and late_diary["budget_month"] == "2027-01"
+    early_diary = addon_ift_preflight_checklist(morning, "C", votes, "Trend confirmed.", calendar=cal)
+    assert early_diary["steps"][0]["passed"] is False and early_diary["budget_month"] == "2026-12"
+
+    # 2. Dollar drawdown is measured from the running peak balance at the trough
+    lab = addon_drawdown_stress_test_lab(weights={"C": 1.0}, prices=snap.daily, portfolio_value=100_000.0)
+    covid = next(s for s in lab["scenarios"] if s["episode"] == "2020_COVID")
+    c = snap.daily["C Fund"] if "C Fund" in snap.daily.columns else snap.daily["C"]
+    window = c.loc["2020-02-01":"2020-05-31"].dropna()
+    eq = window / window.iloc[0]
+    trough = pd.Timestamp(covid["trough_date"])
+    peak_before = float(eq.loc[:trough].max())
+    expected = 100_000.0 * (peak_before - float(eq.loc[trough]))
+    assert covid["dollar_peak_to_trough"] == pytest.approx(expected, abs=0.05)
+    assert covid["dollar_peak_to_trough"] > 100_000.0 * covid["max_drawdown_pct"] / 100.0
