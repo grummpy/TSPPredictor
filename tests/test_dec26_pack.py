@@ -491,3 +491,43 @@ def test_cutoff_delay_keeps_previous_fund_during_waiting_session():
     )
     assert missing["n_signals"] == 0
     assert missing["same_day_wealth"] == missing["next_session_wealth"] == 1.0
+
+@pytest.mark.parametrize(
+    ("when", "business", "lag", "posted"),
+    [
+        (datetime(2026, 10, 5, 10), True, 1, "2026-10-05"),
+        (datetime(2026, 10, 5, 12), True, 2, "2026-10-06"),
+        (datetime(2026, 7, 3, 10), False, 2, "2026-07-06"),
+        (datetime(2026, 12, 25, 10), False, 2, "2026-12-28"),
+        (datetime(2026, 12, 26, 10), False, 2, "2026-12-28"),
+        (datetime(2026, 12, 27, 10), False, 2, "2026-12-28"),
+        (datetime(2026, 12, 28, 10), True, 1, "2026-12-28"),
+        (datetime(2027, 1, 18, 10), False, 2, "2027-01-19"),
+        (datetime(2032, 12, 25, 10), False, 2, "2032-12-27"),
+        (datetime(2032, 12, 28, 10), True, 1, "2032-12-28"),
+        (datetime(1999, 7, 5, 10), False, 2, "1999-07-06"),
+    ],
+)
+def test_noon_cutoff_default_calendar_checks_closed_days(when, business, lag, posted):
+    result = d.noon_cutoff_lag(when)
+    assert result["business_day"] is business
+    assert result["lag"] == lag
+    assert result["posting_date"] == posted
+
+
+def test_noon_cutoff_default_calendar_converts_to_eastern_and_respects_override():
+    # Monday 02:00 UTC is still Sunday evening in New York.
+    utc = datetime(2026, 12, 28, 2, 0, tzinfo=ZoneInfo("UTC"))
+    result = d.noon_cutoff_lag(utc)
+    assert result["business_day"] is False
+    assert result["lag"] == 2
+    assert result["posting_date"] == "2026-12-28"
+
+    custom = TSPCalendar([date(2026, 12, 24), date(2026, 12, 28)])
+    result = d.noon_cutoff_lag(datetime(2026, 12, 24, 10), custom)
+    assert result["business_day"] is True
+    custom = TSPCalendar([date(2026, 12, 23), date(2026, 12, 28)])
+    result = d.noon_cutoff_lag(datetime(2026, 12, 24, 10), custom)
+    assert result["business_day"] is False
+    assert result["lag"] == 2
+    assert result["posting_date"] == "2026-12-28"

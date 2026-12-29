@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -119,6 +120,13 @@ def assert_ift_quota(sim: Mapping) -> dict:
     return audit
 
 
+@lru_cache(maxsize=1)
+def _default_tsp_calendar() -> TSPCalendar:
+    from tsppredictor.data.snapshot import load_snapshot
+
+    return TSPCalendar(load_snapshot().daily.index)
+
+
 def noon_cutoff_lag(when: datetime, calendar: TSPCalendar | None = None) -> dict:
     """I2: lag 1 before noon ET on a TSP business day; lag 2 at/after noon or on a closed day."""
     if when.tzinfo is None:
@@ -127,11 +135,25 @@ def noon_cutoff_lag(when: datetime, calendar: TSPCalendar | None = None) -> dict
         aware = when.astimezone(ET)
     after_noon = (aware.hour, aware.minute, aware.second, aware.microsecond) >= (12, 0, 0, 0)
     day = aware.date()
-    business = True if calendar is None else calendar.is_business_day(day)
-    lag = 1 if business and not after_noon else 2
-    posted = None
     if calendar is not None:
+        business = calendar.is_business_day(day)
         posted = calendar.posting_date(aware).isoformat()
+    else:
+        default = _default_tsp_calendar()
+
+        def is_open(d: date) -> bool:
+            if default.first <= d <= default.all_dates[-1]:
+                return default.is_business_day(d)
+            return d.weekday() < 5 and d not in projected_holidays(d.year)
+
+        business = is_open(day)
+        posting = day
+        if not business or after_noon:
+            posting = day + timedelta(days=1)
+            while not is_open(posting):
+                posting += timedelta(days=1)
+        posted = posting.isoformat()
+    lag = 1 if business and not after_noon else 2
     return {
         "requested_at": aware.isoformat(),
         "after_noon_et": after_noon,
