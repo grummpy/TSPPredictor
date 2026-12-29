@@ -527,3 +527,29 @@ def test_codex_r2_fixes(snap):
     sc = export_monthly_scorecard_csv("2025-02", monthly_df=synth, actual_weights={"C": 1.0})
     c_row = next(r for r in sc["rows"] if r["portfolio"] == "100% C Fund")
     assert c_row["trailing_12m_dd_pct"] == pytest.approx(10.0, abs=1e-3)
+
+def test_codex_r3_fixes(tmp_path, monkeypatch, snap):
+    # 1. remaining_ifts_this_month reads recorded IFT diary when entries omitted
+    from datetime import date as _date
+
+    from tsppredictor.journal_insights import record_ift
+
+    monkeypatch.setattr("tsppredictor.paths.user_dir", lambda: tmp_path)
+    record_ift(tmp_path, when=_date(2026, 12, 3), from_mix="G", to_mix="C", reason="Move 1")
+    record_ift(tmp_path, when=_date(2026, 12, 10), from_mix="C", to_mix="S", reason="Move 2")
+    rem = remaining_ifts_this_month("2026-12-29")
+    assert rem["unrestricted_used"] == 2 and rem["unrestricted_remaining"] == 0
+    assert rem["can_move_to_equities"] is False
+
+    # 2. audit_backtest_t_plus_1_slippage rejects unavailable future posting price
+    last_day = snap.daily.index[-1].date().isoformat()
+    after_close_last = [{"requested_at": f"{last_day}T16:00:00-05:00", "from_fund": "G", "to_fund": "C"}]
+    aud = audit_backtest_t_plus_1_slippage(after_close_last, snap.daily)
+    assert aud["passed"] is False
+    assert aud["audited_switches"][0]["price_unavailable"] is True
+    assert aud["audited_switches"][0]["execution_price"] is None
+
+    # 3. addon_tax_bracket_contribution_pacer warns when contribution cap is already exhausted
+    pacer = addon_tax_bracket_contribution_pacer(130_000, 23_500, 4, elective_limit=23_500)
+    assert pacer["match_clip_risk"] is True
+    assert pacer["warning"] is not None

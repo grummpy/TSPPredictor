@@ -208,12 +208,16 @@ def audit_backtest_t_plus_1_slippage(
         req_day = pd.Timestamp(dt.date())
         req_pos = int(idx.searchsorted(req_day, side="left"))
         post_pos = int(idx.searchsorted(post_ts, side="left"))
-        req_px = float(prices[to_fund].iloc[min(req_pos, len(idx) - 1)]) if to_fund in prices.columns and len(idx) else None
-        fill_px = float(prices[to_fund].iloc[min(post_pos, len(idx) - 1)]) if to_fund in prices.columns and len(idx) else None
+        req_px = float(prices[to_fund].iloc[req_pos]) if (to_fund in prices.columns and req_pos < len(idx)) else None
+        price_unavailable = not (to_fund in prices.columns and post_pos < len(idx))
+        fill_px = float(prices[to_fund].iloc[post_pos]) if not price_unavailable else None
+        if price_unavailable:
+            violations += 1
         if fill_px is not None and slippage_bps:
             fill_px = fill_px * (1.0 + float(slippage_bps) / 10000.0)
-        slip = ((fill_px - req_px) / req_px) if (req_px and fill_px is not None and req_px > 0) else 0.0
-        total_slip += slip
+        slip = ((fill_px - req_px) / req_px) if (req_px and fill_px is not None and req_px > 0) else None
+        if slip is not None:
+            total_slip += slip
         rows.append({
             "requested_at": dt.isoformat(),
             "from_fund": str(req.get("from_fund", "G")).upper(),
@@ -221,9 +225,10 @@ def audit_backtest_t_plus_1_slippage(
             "required_posting_date": post_d.isoformat(),
             "simulated_fill_date": sim_ts.date().isoformat(),
             "lookahead_violation": violation,
+            "price_unavailable": price_unavailable,
             "request_day_price": req_px,
             "execution_price": fill_px,
-            "execution_slippage": round(slip, 6),
+            "execution_slippage": round(slip, 6) if slip is not None else None,
         })
     return {
         "passed": violations == 0,

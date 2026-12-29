@@ -253,7 +253,15 @@ def remaining_ifts_this_month(
     g_only_moves = 0
     monthly_events = []
 
-    if entries is not None:
+    if entries is None:
+        from tsppredictor.journal_insights import ift_month_summary
+        from tsppredictor.paths import user_dir
+
+        summary = ift_month_summary(user_dir(), f"{ref_date.year:04d}-{ref_date.month:02d}")
+        used_unrestricted = int(summary["unrestricted_used"])
+        g_only_moves = int(summary["over_limit_logged"])
+        monthly_events = list(summary["transfers"])
+    else:
         acct = TransferBook(calendar=cal)
         sorted_entries = sorted(entries, key=lambda r: str(r.get("date", "")))
         for idx, row in enumerate(sorted_entries):
@@ -1024,7 +1032,7 @@ def addon_tax_bracket_contribution_pacer(
     exact_per_pp = remaining_room / pay_periods_remaining
     biweekly_salary = float(annual_salary) / float(total_pay_periods)
     min_match_per_pp = biweekly_salary * float(agency_match_min_pct)
-    match_clip_risk = exact_per_pp < min_match_per_pp and remaining_room > 0
+    match_clip_risk = exact_per_pp < min_match_per_pp and min_match_per_pp > 0
     return {
         "addon": "tax_bracket_contribution_pacer",
         "annual_limit": round(cap, 2),
