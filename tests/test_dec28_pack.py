@@ -635,3 +635,43 @@ def test_codex_r5_fixes(tmp_path, monkeypatch, snap):
     expected = 100_000.0 * (peak_before - float(eq.loc[trough]))
     assert covid["dollar_peak_to_trough"] == pytest.approx(expected, abs=0.05)
     assert covid["dollar_peak_to_trough"] > 100_000.0 * covid["max_drawdown_pct"] / 100.0
+
+
+def test_codex_r6_fixes(tmp_path):
+    # 1. Scorecard keeps unavailable fund history unavailable instead of reporting 0%
+    sc = export_monthly_scorecard_csv("2004-12")
+    l_row = next(r for r in sc["rows"] if r["portfolio"] == "L-2040")
+    assert l_row["return_pct"] is None and l_row["trailing_12m_dd_pct"] is None
+    assert "2004-12,L-2040,,," in sc["csv_text"]
+    c_row = next(r for r in sc["rows"] if r["portfolio"] == "100% C Fund")
+    assert c_row["return_pct"] is not None and c_row["trailing_12m_dd_pct"] is not None
+
+    # A month where only G has history leaves every equity-dependent row unavailable
+    early = export_monthly_scorecard_csv("1987-06")
+    for row in early["rows"]:
+        assert row["return_pct"] is None and row["trailing_12m_dd_pct"] is None
+    assert next(r for r in early["rows"] if r["portfolio"] == "60/40 C-F")["turnover_pct"] is None
+
+    # A missing month inside the trailing window makes the drawdown unavailable, not flat
+    gap = pd.DataFrame({
+        "month": ["2025-01", "2025-02", "2025-03"],
+        "C Fund": [-5.0, np.nan, 1.0], "F Fund": [0.0, 0.0, 0.0], "G Fund": [0.3, 0.3, 0.3],
+        "S Fund": [0.0, 0.0, 0.0], "I Fund": [0.0, 0.0, 0.0], "L 2040": [1.0, 1.0, 1.0],
+    })
+    gap_sc = export_monthly_scorecard_csv("2025-03", monthly_df=gap, actual_weights={"C": 1.0})
+    gap_c = next(r for r in gap_sc["rows"] if r["portfolio"] == "100% C Fund")
+    assert gap_c["return_pct"] == pytest.approx(1.0) and gap_c["trailing_12m_dd_pct"] is None
+    gap_actual = next(r for r in gap_sc["rows"] if r["portfolio"] == "Actual Mix")
+    assert gap_actual["trailing_12m_dd_pct"] is None
+
+    # Months with full history are unchanged
+    full = export_monthly_scorecard_csv("2025-06")
+    assert all(r["return_pct"] is not None and r["trailing_12m_dd_pct"] is not None for r in full["rows"])
+
+    # 2. iCalendar notifier covers the January after the calendar's projection boundary
+    ics = icalendar_ift_cutoff_notifier(2031, out_path=tmp_path / "cutoffs_2031.ics")
+    assert ics["event_count"] == 12
+    dec = ics["events"][-1]
+    assert dec["month"] == "2031-12"
+    assert dec["next_reset_day"] == "2032-01-02"
+    assert (tmp_path / "cutoffs_2031.ics").exists()

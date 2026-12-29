@@ -697,6 +697,9 @@ def icalendar_ift_cutoff_notifier(
 ) -> dict:
     """Generate a local RFC 5545 .ics feed of TSP trading-month end dates and noon-ET cutoffs."""
     cal = calendar or _default_calendar()
+    # is_business_day() is False beyond the calendar's finite projection, so make sure
+    # coverage reaches the January after the requested year before scanning for reset days.
+    cal.next_business_day(date(int(year) + 1, 1, 31))
     events = []
     dtstamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     for month in range(1, 13):

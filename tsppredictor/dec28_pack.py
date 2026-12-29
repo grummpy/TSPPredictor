@@ -699,9 +699,25 @@ def export_monthly_scorecard_csv(
         raise ValueError(f"Month {ym!r} not found in monthly returns dataset.")
     r = row_df.iloc[0]
 
-    def _pct(col: str) -> float:
+    def _pct(col: str) -> float | None:
+        # Missing fund history stays missing: never report an unavailable fund as a 0% return.
+        if col not in r.index:
+            return None
         val = pd.to_numeric(r.get(col), errors="coerce")
-        return float(val) / 100.0 if pd.notna(val) else 0.0
+        return float(val) / 100.0 if pd.notna(val) else None
+
+    def _blend(parts: list[tuple[float, float | None]]) -> float | None:
+        total = 0.0
+        for weight, ret in parts:
+            if weight == 0.0:
+                continue
+            if ret is None:
+                return None
+            total += weight * ret
+        return total
+
+    def _round_pct(val: float | None) -> float | None:
+        return None if val is None else round(val * 100, 4)
 
     c_ret = _pct("C Fund")
     f_ret = _pct("F Fund")
@@ -712,28 +728,51 @@ def export_monthly_scorecard_csv(
 
     weights = dict(actual_weights or {"C": 0.5, "S": 0.2, "I": 0.1, "F": 0.1, "G": 0.1})
     fund_rets = {"C": c_ret, "S": s_ret, "I": i_ret, "F": f_ret, "G": g_ret}
-    actual_ret = sum(float(weights.get(k, 0.0)) * fund_rets[k] for k in fund_rets)
-    bench_60_40 = 0.60 * c_ret + 0.40 * f_ret
+    actual_ret = _blend([(float(weights.get(k, 0.0)), fund_rets[k]) for k in fund_rets])
+    bench_60_40 = _blend([(0.60, c_ret), (0.40, f_ret)])
 
     # Compute trailing 12-month drawdown for context up to ym
     hist = df[df["month"] <= str(ym)[:7]].tail(12)
-    def _trail_dd(series_vals: pd.Series) -> float:
-        vals = pd.to_numeric(series_vals, errors="coerce").fillna(0.0).to_numpy() / 100.0
+
+    def _hist_col(col: str) -> pd.Series | None:
+        if col not in hist.columns:
+            return None
+        return pd.to_numeric(hist[col], errors="coerce")
+
+    def _trail_dd(series_vals: pd.Series | None) -> float | None:
+        # Any missing month in the window makes the drawdown unavailable rather than flat.
+        if series_vals is None or len(series_vals) == 0 or bool(series_vals.isna().any()):
+            return None
+        vals = series_vals.to_numpy(dtype=float) / 100.0
         eq = np.concatenate(([1.0], np.cumprod(1.0 + vals)))
         pk = np.maximum.accumulate(eq)
         return float(np.max(1.0 - eq / pk)) if len(eq) else 0.0
 
     col_map = {"C": "C Fund", "S": "S Fund", "I": "I Fund", "F": "F Fund", "G": "G Fund"}
-    actual_hist = sum(
-        float(weights.get(k, 0.0)) * pd.to_numeric(hist[col], errors="coerce").fillna(0.0)
-        for k, col in col_map.items()
-        if col in hist.columns
-    )
+    actual_parts: list[tuple[float, pd.Series | None]] = []
+    for k, col in col_map.items():
+        wk = float(weights.get(k, 0.0))
+        if wk != 0.0:
+            actual_parts.append((wk, _hist_col(col)))
+    if any(series is None or bool(series.isna().any()) for _, series in actual_parts):
+        actual_hist = None
+    else:
+        actual_hist = sum((wk * series for wk, series in actual_parts), pd.Series(0.0, index=hist.index))
+
+    c_hist = _hist_col("C Fund")
+    f_hist = _hist_col("F Fund")
+    hist_60_40 = None if c_hist is None or f_hist is None else 0.6 * c_hist + 0.4 * f_hist
+
+    if c_ret is None or bench_60_40 is None:
+        turnover_60_40 = None
+    else:
+        turnover_60_40 = round(abs((0.60 * (1.0 + c_ret)) / max(1e-9, 1.0 + bench_60_40) - 0.60) * 100, 4)
+
     rows = [
-        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": round(actual_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(actual_hist) * 100, 4), "turnover_pct": None},
-        {"month": str(ym)[:7], "portfolio": "60/40 C-F", "return_pct": round(bench_60_40 * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(0.6 * pd.to_numeric(hist["C Fund"], errors="coerce").fillna(0) + 0.4 * pd.to_numeric(hist["F Fund"], errors="coerce").fillna(0)) * 100, 4), "turnover_pct": round(abs((0.60 * (1.0 + c_ret)) / max(1e-9, 1.0 + bench_60_40) - 0.60) * 100, 4)},
-        {"month": str(ym)[:7], "portfolio": "100% C Fund", "return_pct": round(c_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["C Fund"]) * 100, 4), "turnover_pct": 0.0},
-        {"month": str(ym)[:7], "portfolio": "L-2040", "return_pct": round(l2040_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["L 2040"]) * 100, 4), "turnover_pct": None},
+        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": _round_pct(actual_ret), "trailing_12m_dd_pct": _round_pct(_trail_dd(actual_hist)), "turnover_pct": None},
+        {"month": str(ym)[:7], "portfolio": "60/40 C-F", "return_pct": _round_pct(bench_60_40), "trailing_12m_dd_pct": _round_pct(_trail_dd(hist_60_40)), "turnover_pct": turnover_60_40},
+        {"month": str(ym)[:7], "portfolio": "100% C Fund", "return_pct": _round_pct(c_ret), "trailing_12m_dd_pct": _round_pct(_trail_dd(c_hist)), "turnover_pct": 0.0 if c_ret is not None else None},
+        {"month": str(ym)[:7], "portfolio": "L-2040", "return_pct": _round_pct(l2040_ret), "trailing_12m_dd_pct": _round_pct(_trail_dd(_hist_col("L 2040"))), "turnover_pct": None},
     ]
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=["month", "portfolio", "return_pct", "trailing_12m_dd_pct", "turnover_pct"])
