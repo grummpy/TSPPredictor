@@ -496,3 +496,34 @@ def test_codex_r1_fixes():
     sh = simulate_g_fund_safe_harbor(drawdown=0.10, prices=toy, reentry_sma_days=5)
     # Must still absorb day 2 drop (88 -> 80), then be in G by day 3 (so final multiple == 0.80, not 0.88)
     assert sh["safe_harbor_strategy"]["final_multiple"] == pytest.approx(0.80, abs=1e-4)
+
+def test_codex_r2_fixes(snap):
+    # 1. assert_no_vintage_leakage checks first_published emitted by connectors/alfred.py
+    leaky_fp = {
+        "CPIAUCSL": pd.DataFrame({"month": ["2025-02-01"], "first_published": ["2025-03-20"], "value": [319.8]})
+    }
+    with pytest.raises(VintageLeakageError):
+        assert_no_vintage_leakage(leaky_fp, "2025-03-15")
+
+    # 2. audit_alfred_revision_drift aligns against default snap.bls['month']
+    valid_bls = snap.bls.dropna(subset=["cpi_u_sa"])
+    sample_month = str(valid_bls["month"].iloc[-1])[:7]
+    sample_val = float(valid_bls["cpi_u_sa"].iloc[-1])
+    init_df = pd.DataFrame({"month": [sample_month], "value": [sample_val - 0.5]})
+    drift = audit_alfred_revision_drift("CPIAUCSL", initial_df=init_df)
+    assert drift["available"] is True and drift["overlap_count"] == 1
+    assert drift["max_abs_revision"] == pytest.approx(0.5, abs=1e-4)
+
+    # 3. _trail_dd includes starting capital so first-month loss is counted
+    synth = pd.DataFrame({
+        "month": ["2025-01", "2025-02"],
+        "C Fund": [-10.0, 0.0],
+        "F Fund": [0.0, 0.0],
+        "G Fund": [0.0, 0.0],
+        "S Fund": [0.0, 0.0],
+        "I Fund": [0.0, 0.0],
+        "L 2040": [-5.0, 0.0],
+    })
+    sc = export_monthly_scorecard_csv("2025-02", monthly_df=synth, actual_weights={"C": 1.0})
+    c_row = next(r for r in sc["rows"] if r["portfolio"] == "100% C Fund")
+    assert c_row["trailing_12m_dd_pct"] == pytest.approx(10.0, abs=1e-3)

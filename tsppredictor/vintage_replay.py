@@ -73,7 +73,7 @@ def assert_no_vintage_leakage(
         if df is None or len(df) == 0:
             continue
         series_checked.append(str(series_id))
-        ts_cols = [c for c in ("realtime_start", "vintage_date", "known_on", "release_date", "date", "month") if c in df.columns]
+        ts_cols = [c for c in ("first_published", "realtime_start", "vintage_date", "known_on", "release_date", "date", "month") if c in df.columns]
         if not ts_cols and isinstance(df.index, pd.DatetimeIndex):
             bad = df.index[df.index >= cutoff]
             checked_rows += len(df)

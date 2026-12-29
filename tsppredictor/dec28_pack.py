@@ -319,7 +319,8 @@ def audit_alfred_revision_drift(
         bls = load_snapshot().bls
         col = SERIES.get(sid)
         if col and col in bls.columns:
-            revised_df = pd.DataFrame({"month": bls.index.astype(str), "value": bls[col].to_numpy(dtype=float)})
+            months = bls["month"].astype(str) if "month" in bls.columns else bls.index.astype(str)
+            revised_df = pd.DataFrame({"month": months, "value": bls[col].to_numpy(dtype=float)})
 
     if initial_df is None or len(initial_df) == 0 or revised_df is None or len(revised_df) == 0:
         return {
@@ -705,7 +706,7 @@ def export_monthly_scorecard_csv(
     hist = df[df["month"] <= str(ym)[:7]].tail(12)
     def _trail_dd(series_vals: pd.Series) -> float:
         vals = pd.to_numeric(series_vals, errors="coerce").fillna(0.0).to_numpy() / 100.0
-        eq = np.cumprod(1.0 + vals)
+        eq = np.concatenate(([1.0], np.cumprod(1.0 + vals)))
         pk = np.maximum.accumulate(eq)
         return float(np.max(1.0 - eq / pk)) if len(eq) else 0.0
 
