@@ -1,0 +1,459 @@
+"""Tests for the Dec 28, 2026 Idea Pack (Section 4 — TSP Predictor).
+
+Covers all 40 items:
+- 10 Improvement Recommendations
+- 10 Functions to Add
+- 10 Add-On Programs
+- 10 Connectors / Plugins
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from tsppredictor.calendar import ET
+from tsppredictor.cli import app
+from tsppredictor.connectors.dec28 import (
+    SPECS,
+    bls_public_api_macro_adapter,
+    build_decker_hud_payload,
+    cboe_vix_term_structure_reader,
+    classify_hy_oas_stress,
+    credit_spread_hy_oas_connector,
+    decker_hud_net_worth_bridge,
+    icalendar_ift_cutoff_notifier,
+    ism_pmi_regional_fed_scraper,
+    master_chief_morning_digest_hook,
+    parquet_archive_exporter,
+    parse_bls_api_payload,
+    parse_treasury_fiscal_yields,
+    treasury_fiscal_data_yield_adapter,
+    tsp_share_price_csv_verifier,
+)
+from tsppredictor.daily_lab import cutoff_countdown_banner
+from tsppredictor.data.snapshot import load_snapshot
+from tsppredictor.dec28_pack import (
+    VintageLeakageError,
+    addon_bond_vs_equity_regime_atlas,
+    addon_drawdown_stress_test_lab,
+    addon_ift_preflight_checklist,
+    addon_lifecycle_fund_comparator,
+    addon_localsend_morning_brief_pusher,
+    addon_macro_release_calendar_board,
+    addon_model_drift_watchtower,
+    addon_monthly_allocation_journal_reader,
+    addon_tax_bracket_contribution_pacer,
+    addon_withdrawal_sequence_simulator,
+    apply_regime_persistence_filter,
+    assert_no_vintage_leakage,
+    attribute_journal_outcomes,
+    audit_alfred_revision_drift,
+    audit_backtest_t_plus_1_slippage,
+    check_data_frame_continuity,
+    check_yield_curve_interpolation,
+    compute_dataset_sha256,
+    compute_fund_correlation_shift,
+    dry_run_allocation_diff,
+    ensemble_disagreement_meter,
+    export_monthly_scorecard_csv,
+    grade_reflection_bias,
+    ift_cutoff_countdown_banner,
+    rank_feature_stability_by_decade,
+    regime_win_rate_with_sample_warning,
+    remaining_ifts_this_month,
+    render_dec28_addons,
+    simulate_g_fund_safe_harbor,
+    stamp_report_provenance,
+    summarize_ensemble_drivers,
+    verify_calendar_tsp_holidays,
+)
+from tsppredictor.paths import snapshot_dir
+
+
+@pytest.fixture(scope="module")
+def snap():
+    return load_snapshot()
+
+
+# ===========================================================================
+# 10 IMPROVEMENT RECOMMENDATIONS
+# ===========================================================================
+
+
+def test_imp01_vintage_replay_leakage_guard_passes_and_blocks():
+    clean = {
+        "CPIAUCSL": pd.DataFrame({
+            "month": ["2025-01-01", "2025-02-01"],
+            "realtime_start": ["2025-02-12", "2025-03-12"],
+            "value": [319.0, 319.8],
+        })
+    }
+    res = assert_no_vintage_leakage(clean, "2025-03-15")
+    assert res["passed"] is True
+    assert res["checked_rows"] == 4
+
+    leaky = {
+        "CPIAUCSL": pd.DataFrame({
+            "month": ["2025-02-01"],
+            "realtime_start": ["2025-03-20"],
+            "value": [319.8],
+        })
+    }
+    with pytest.raises(VintageLeakageError):
+        assert_no_vintage_leakage(leaky, "2025-03-15")
+
+
+def test_imp02_ift_cutoff_countdown_banner_before_and_after_noon():
+    morning = datetime(2026, 12, 29, 9, 30, tzinfo=ET)  # Tuesday
+    b1 = ift_cutoff_countdown_banner(now=morning)
+    assert b1["posts_same_day"] is True
+    assert b1["countdown_hours"] == 2
+    assert b1["countdown_minutes"] == 30
+    assert "Same-Day Cutoff" in b1["banner"]
+
+    afternoon = datetime(2026, 12, 29, 13, 15, tzinfo=ET)
+    b2 = ift_cutoff_countdown_banner(now=afternoon)
+    assert b2["posts_same_day"] is False
+    assert b2["next_posting_date"] == "2026-12-30"
+
+    dl_banner = cutoff_countdown_banner(now=morning)
+    assert dl_banner["posts_same_day"] is True
+
+
+def test_imp03_volatility_regime_persistence_filter():
+    raw = pd.Series(["C", "C", "G", "C", "G", "G", "G", "G", "C"])
+    filt = apply_regime_persistence_filter(raw, confirm_days=3)
+    # Single-day G blip at index 2 is filtered out; 3 consecutive Gs confirm flip at index 6
+    assert filt.iloc[2] == "C"
+    assert filt.iloc[5] == "C"
+    assert filt.iloc[6] == "G"
+    assert filt.iloc[8] == "G"
+
+
+def test_imp04_ensemble_disagreement_meter():
+    unanimous = ensemble_disagreement_meter({"rules": "C", "ml": "C", "regimes": "C"})
+    assert unanimous["disagreement"] == 0.0
+    assert unanimous["defaulted_to_hold"] is False
+    assert unanimous["action"] == "allocate_C"
+
+    split = ensemble_disagreement_meter({"rules": "C", "ml": "G", "regimes": "F"})
+    assert split["disagreement"] == 1.0
+    assert split["defaulted_to_hold"] is True
+    assert split["action"] == "hold"
+
+
+def test_imp05_journal_outcome_attribution_real_snapshot(snap):
+    entries = [
+        {"id": "e1", "date": "2024-06-03", "fund": "C", "confidence": 0.7, "reason": "Uptrend"},
+        {"id": "e2", "date": "2024-08-01", "fund": "G", "confidence": 0.6, "reason": "High vol"},
+    ]
+    res = attribute_journal_outcomes(entries, snap.daily, horizons=(5, 20))
+    assert len(res["entries"]) == 2
+    assert res["summary"]["5d"]["settled_count"] == 2
+    assert res["summary"]["20d"]["settled_count"] == 2
+    assert res["entries"][0]["outcomes"]["5d"]["return"] is not None
+
+
+def test_imp06_h15_yield_curve_interpolation_check():
+    df = pd.DataFrame({
+        "date": ["2026-11-25", "2026-11-26", "2026-11-27"],
+        "ust_3m": [4.5, np.nan, 4.48],
+        "ust_2y": [4.2, np.nan, np.nan],
+        "ust_10y": [4.3, np.nan, 4.29],
+    })
+    res = check_yield_curve_interpolation(df)
+    assert res["clean"] is False
+    assert res["flagged_row_count"] == 2
+    assert res["partial_curve_count"] == 1
+    assert res["policy"] == "explicit_flag_no_silent_ffill"
+
+
+def test_imp07_backtest_slippage_and_t_plus_1_audit(snap):
+    reqs = [
+        {"requested_at": "2024-06-03T10:30:00-04:00", "from_fund": "G", "to_fund": "C", "simulated_fill_date": "2024-06-03"},
+        {"requested_at": "2024-06-03T14:00:00-04:00", "from_fund": "G", "to_fund": "C", "simulated_fill_date": "2024-06-03"},
+    ]
+    res = audit_backtest_t_plus_1_slippage(reqs, snap.daily, slippage_bps=2.0)
+    assert res["passed"] is False
+    assert res["violation_count"] == 1
+    assert res["audited_switches"][0]["lookahead_violation"] is False
+    assert res["audited_switches"][1]["lookahead_violation"] is True
+    assert res["audited_switches"][1]["required_posting_date"] == "2024-06-04"
+
+
+def test_imp08_provenance_hash_on_daily_reports():
+    sha = compute_dataset_sha256(snapshot_dir())
+    assert len(sha) == 64
+    md = stamp_report_provenance("# Daily TSP Report", snapshot_dir(), fmt="markdown")
+    assert sha in md["stamped_content"]
+    html_res = stamp_report_provenance("<html><body><h1>Report</h1></body></html>", snapshot_dir(), fmt="html")
+    assert sha in html_res["stamped_content"]
+    assert "tsp-provenance" in html_res["stamped_content"]
+
+
+def test_imp09_small_sample_regime_warning():
+    rows = regime_win_rate_with_sample_warning({
+        "Crisis": [0.02, -0.01, 0.03],
+        "Bull": [0.01] * 20,
+    }, min_n=15)
+    by_reg = {r["regime"]: r for r in rows}
+    assert by_reg["Crisis"]["small_sample"] is True
+    assert "SMALL SAMPLE" in by_reg["Crisis"]["display"]
+    assert by_reg["Bull"]["small_sample"] is False
+    assert by_reg["Bull"]["warning"] is None
+
+
+def test_imp10_cli_dry_run_diff_preview():
+    diff = dry_run_allocation_diff(
+        proposed={"fund": "C", "stance": "risk-on"},
+        previous={"fund": "G", "stance": "defensive"},
+    )
+    assert diff["changed"] is True
+    assert diff["weight_deltas"]["C"] == 1.0
+    assert diff["weight_deltas"]["G"] == -1.0
+    assert "Changed: YES" in diff["preview_text"]
+
+    runner = CliRunner()
+    help_res = runner.invoke(app, ["build", "--help"])
+    assert help_res.exit_code == 0
+    assert "--diff" in help_res.output
+
+
+# ===========================================================================
+# 10 FUNCTIONS TO ADD
+# ===========================================================================
+
+
+def test_fn01_remaining_ifts_this_month():
+    entries = [
+        {"date": "2026-12-01", "fund": "C", "initial": True},
+        {"date": "2026-12-03", "fund": "S"},
+        {"date": "2026-12-10", "fund": "C"},
+        {"date": "2026-12-18", "fund": "G"},  # 3rd move: G-fund safety harbor
+    ]
+    res = remaining_ifts_this_month("2026-12-29", entries=entries)
+    assert res["unrestricted_used"] == 2
+    assert res["unrestricted_remaining"] == 0
+    assert res["g_fund_safety_moves_used"] == 1
+    assert res["g_fund_safety_moves_remaining"] == "unlimited"
+    assert res["can_move_to_equities"] is False
+
+
+def test_fn02_audit_alfred_revision_drift():
+    initial = pd.DataFrame({"month": ["2025-01", "2025-02", "2025-03"], "value": [310.0, 311.0, 312.0]})
+    revised = pd.DataFrame({"month": ["2025-01", "2025-02", "2025-03"], "value": [310.2, 311.0, 312.4]})
+    res = audit_alfred_revision_drift("CPIAUCSL", initial_df=initial, revised_df=revised)
+    assert res["available"] is True
+    assert res["overlap_count"] == 3
+    assert res["max_abs_revision"] == pytest.approx(0.4, abs=1e-4)
+    assert res["pct_revised"] == pytest.approx(2 / 3, abs=1e-4)
+
+
+def test_fn03_compute_fund_correlation_shift(snap):
+    res = compute_fund_correlation_shift(window=60, long_window=252, prices=snap.daily)
+    assert res["bond_equity_cf"] is not None
+    assert len(res["pairs"]) == 10  # 5 choose 2
+
+
+def test_fn04_grade_reflection_bias():
+    entries = [
+        {"date": "2026-03-10", "fund": "G", "reason": "Panic overrode model during drawdown selloff"},
+        {"date": "2026-05-01", "fund": "C", "reason": "FOMO chasing rally after missing bounce"},
+        {"date": "2026-06-01", "fund": "C", "reason": "Followed ensemble consensus cleanly"},
+    ]
+    res = grade_reflection_bias(entries)
+    assert res["override_count"] == 1
+    assert res["drawdown_override_count"] == 1
+    assert res["fomo_count"] == 1
+    assert res["grade"] in ("B", "C", "D")
+
+
+def test_fn05_simulate_g_fund_safe_harbor(snap):
+    res = simulate_g_fund_safe_harbor(drawdown=0.10, prices=snap.daily)
+    assert res["safe_harbor_moves"] > 0
+    assert res["safe_harbor_strategy"]["max_drawdown"] <= res["buy_and_hold_c"]["max_drawdown"]
+
+
+def test_fn06_verify_calendar_tsp_holidays():
+    res = verify_calendar_tsp_holidays(2026)
+    assert res["passed"] is True
+    assert res["holiday_count"] >= 10
+    assert res["mismatch_count"] == 0
+
+
+def test_fn07_rank_feature_stability_by_decade(snap):
+    # Fast subset of features on real snapshot
+    feats = pd.DataFrame({
+        "c_mom_21": snap.daily["C"].pct_change(21),
+        "c_mom_63": snap.daily["C"].pct_change(63),
+        "c_vol_21": snap.daily["C"].pct_change().rolling(21).std(),
+    }, index=snap.daily.index)
+    res = rank_feature_stability_by_decade(features=feats, prices=snap.daily)
+    assert res["feature_count"] == 3
+    assert len(res["top_features"]) == 3
+
+
+def test_fn08_export_monthly_scorecard_csv(tmp_path):
+    out = tmp_path / "scorecard.csv"
+    res = export_monthly_scorecard_csv("2025-06", out_path=out)
+    assert out.exists()
+    assert len(res["rows"]) == 4
+    assert "L-2040" in res["csv_text"]
+
+
+def test_fn09_check_data_frame_continuity():
+    bad_df = pd.DataFrame({
+        "Date": ["2026-01-05", "2026-01-05", "2026-01-20"],
+        "C": [50.0, 0.0, 52.0],
+        "G": [18.0, 18.0, 18.1],
+    })
+    res = check_data_frame_continuity(bad_df)
+    assert res["passed"] is False
+    assert "2026-01-05" in res["duplicate_dates"]
+    assert res["zero_or_negative_prices"]["C"] == 1
+    assert len(res["missing_business_day_gaps"]) == 1
+
+
+def test_fn10_summarize_ensemble_drivers(snap):
+    feats = pd.DataFrame({
+        "c_mom_21": snap.daily["C"].pct_change(21),
+        "c_mom_63": snap.daily["C"].pct_change(63),
+        "c_vol_pct": snap.daily["C"].pct_change().rolling(21).std(),
+        "c_above_sma200": (snap.daily["C"] > snap.daily["C"].rolling(200).mean()).astype(float),
+    }, index=snap.daily.index)
+    res = summarize_ensemble_drivers("2025-06-30", features=feats, top_k=3)
+    assert len(res["top_drivers"]) == 3
+    assert "std" in res["summary"]
+
+
+# ===========================================================================
+# 10 ADD-ON PROGRAMS
+# ===========================================================================
+
+
+def test_addons_all_10_and_render(tmp_path, snap):
+    a1 = addon_ift_preflight_checklist(
+        datetime(2026, 12, 29, 10, 0, tzinfo=ET), "C", {"rules": "C", "ml": "C", "regimes": "C"}, "Trend confirmed."
+    )
+    assert a1["ready"] is True and len(a1["steps"]) == 5
+
+    a2 = addon_lifecycle_fund_comparator()
+    assert len(a2["windows"]) == 3
+    assert "L 2040" in a2["benchmarks"]
+
+    a3 = addon_macro_release_calendar_board("2026-12-28", horizon_days=31)
+    assert a3["event_count"] >= 1
+
+    a4 = addon_drawdown_stress_test_lab(prices=snap.daily)
+    assert len(a4["scenarios"]) == 3
+    assert a4["scenarios"][0]["max_drawdown_pct"] > 0
+
+    a5 = addon_tax_bracket_contribution_pacer(130_000, 22_000, 6, elective_limit=23_500)
+    assert a5["recommended_per_pay_period"] == 250.0
+    assert a5["match_clip_risk"] is False
+
+    a6 = addon_monthly_allocation_journal_reader([{"date": "2024-06-03", "fund": "C", "reason": "Test"}], prices=snap.daily)
+    assert len(a6["cards"][0]["week_curve"]) >= 5
+
+    a7 = addon_bond_vs_equity_regime_atlas(prices=snap.daily)
+    assert len(a7["regimes"]) >= 3
+
+    a8 = addon_localsend_morning_brief_pusher("# Brief", tmp_path)
+    assert a8["sent"] is False and Path(a8["packaged_path"]).exists()
+
+    a9 = addon_model_drift_watchtower([0.9, 0.9, 0.9, 0.9], [0, 0, 0, 0])
+    assert a9["retrain_recommended"] is True
+
+    a10 = addon_withdrawal_sequence_simulator(order="traditional_first")
+    assert len(a10["schedule"]) == 25
+    assert a10["ending_total_balance"] > 0
+
+    rendered = render_dec28_addons(tmp_path / "rendered")
+    assert rendered["addon_count"] == 10
+    assert Path(rendered["html_path"]).exists()
+    assert Path(rendered["json_path"]).exists()
+
+
+# ===========================================================================
+# 10 CONNECTORS / PLUGINS
+# ===========================================================================
+
+
+def test_connectors_all_10(tmp_path, snap):
+    assert len(SPECS) == 10
+
+    # 1. BLS Public API (off by default + offline parser)
+    c1_off = bls_public_api_macro_adapter()
+    assert c1_off["enabled"] is False
+    parsed_bls = parse_bls_api_payload({
+        "Results": {"series": [{"seriesID": "CUSR0000SA0", "data": [{"year": "2026", "period": "M11", "value": "320.5", "latest": "true"}]}]}
+    }, vintage_stamp="2026-12-12")
+    assert len(parsed_bls) == 1 and parsed_bls.iloc[0]["vintage_date"] == "2026-12-12"
+
+    # 2. Treasury Fiscal Data (off by default + offline parser)
+    c2_off = treasury_fiscal_data_yield_adapter()
+    assert c2_off["enabled"] is False
+    parsed_tfd = parse_treasury_fiscal_yields({"data": [{"record_date": "2026-11-30", "security_desc": "Treasury Notes", "avg_interest_rate_amt": "4.15"}]})
+    assert len(parsed_tfd) == 1
+
+    # 3. CBOE VIX Term-Structure Reader
+    c3_off = cboe_vix_term_structure_reader()
+    assert c3_off["enabled"] is False
+    c3 = cboe_vix_term_structure_reader(
+        vix_csv="Date,Close\n2026-12-01,14.0\n2026-12-02,28.0\n",
+        vix3m_csv="Date,Close\n2026-12-01,18.0\n2026-12-02,25.0\n",
+    )
+    assert c3["latest"]["term_structure"] == "backwardation"
+
+    # 4. Decker HUD Net-Worth Bridge (off by default + rejects public hosts)
+    payload = build_decker_hud_payload("2026-12-28", {"C": 60, "G": 40}, {"C": 95.2, "G": 18.5}, total_value=250_000)
+    c4_off = decker_hud_net_worth_bridge(payload)
+    assert c4_off["enabled"] is False and c4_off["sent"] is False
+    with pytest.raises(ValueError):
+        decker_hud_net_worth_bridge(payload, endpoint="https://example.com/api", enabled=False)
+
+    # 5. TSP Share Price CSV Verifier against real snapshot
+    sample_dt = snap.daily.index[-5].date().isoformat()
+    sample_c = float(snap.daily["C"].iloc[-5])
+    sample_g = float(snap.daily["G"].iloc[-5])
+    csv_ok = f"Date,G Fund,C Fund\n{sample_dt},{sample_g},{sample_c}\n"
+    c5 = tsp_share_price_csv_verifier(csv_ok, cached_prices=snap.daily)
+    assert c5["verified"] is True and c5["discrepancy_count"] == 0
+
+    # 6. ISM PMI & Regional Fed Scraper
+    c6_off = ism_pmi_regional_fed_scraper()
+    assert c6_off["enabled"] is False
+    c6 = ism_pmi_regional_fed_scraper(offline_csvs={"dallas_fed": "date,headline\n2026-11-01,4.2\n2026-12-01,-2.1\n"})
+    assert c6["row_count"] == 2
+
+    # 7. Credit Spread HY-OAS Connector
+    c7_off = credit_spread_hy_oas_connector()
+    assert c7_off["enabled"] is False
+    assert classify_hy_oas_stress(5.4) == "credit_stress"
+    c7 = credit_spread_hy_oas_connector(observations=[{"date": "2026-12-01", "value": "3.1"}, {"date": "2026-12-02", "value": "5.2"}])
+    assert c7["latest"]["regime"] == "credit_stress"
+
+    # 8. Master Chief Morning Digest Hook
+    hook_path = tmp_path / "mc-card.json"
+    c8_off = master_chief_morning_digest_hook({"as_of": "2026-12-28", "signal_fund": "C"}, out_path=hook_path, enabled=False)
+    assert c8_off["written"] is False and not hook_path.exists()
+    c8_on = master_chief_morning_digest_hook({"as_of": "2026-12-28", "signal_fund": "C"}, out_path=hook_path, enabled=True)
+    assert c8_on["written"] is True and hook_path.exists()
+
+    # 9. Parquet Archive Exporter
+    c9 = parquet_archive_exporter({"prices": snap.daily.tail(10)}, out_dir=tmp_path / "archive", version="vtest")
+    assert len(c9["artifacts"]) == 1 and Path(c9["manifest_path"]).exists()
+
+    # 10. iCalendar IFT Cutoff Notifier (.ics)
+    ics_path = tmp_path / "tsp-2026.ics"
+    c10 = icalendar_ift_cutoff_notifier(2026, out_path=ics_path)
+    assert c10["event_count"] == 12
+    assert ics_path.exists()
+    assert "BEGIN:VCALENDAR" in c10["ics_content"]
+    assert "BEGIN:VEVENT" in c10["ics_content"]

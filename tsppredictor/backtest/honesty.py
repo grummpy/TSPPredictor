@@ -168,3 +168,67 @@ def multiclass_brier(proba: np.ndarray, y: np.ndarray, classes: list[str]) -> fl
         if label in index:
             one[row, index[label]] = 1.0
     return float(np.mean(np.sum((proba - one) ** 2, axis=1)))
+
+def audit_backtest_t_plus_1_slippage(
+    requests: list[dict],
+    prices: pd.DataFrame,
+    calendar=None,
+    slippage_bps: float = 0.0,
+) -> dict:
+    """Enforce realistic T+1 noon-ET cutoff execution pricing on simulated IFT switches."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from tsppredictor.calendar import TSPCalendar
+
+    et = ZoneInfo("America/New_York")
+    cal = calendar or TSPCalendar(prices.index)
+    idx = pd.DatetimeIndex(prices.index)
+    rows = []
+    violations = 0
+    total_slip = 0.0
+    for req in requests:
+        raw_ts = str(req["requested_at"])
+        if "T" in raw_ts or " " in raw_ts:
+            dt = datetime.fromisoformat(raw_ts)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=et)
+            else:
+                dt = dt.astimezone(et)
+        else:
+            dt = datetime.fromisoformat(raw_ts).replace(hour=13, minute=0, tzinfo=et)
+        post_d = cal.posting_date(dt)
+        post_ts = pd.Timestamp(post_d)
+        sim_raw = req.get("simulated_fill_date")
+        sim_ts = pd.Timestamp(sim_raw) if sim_raw else post_ts
+        violation = sim_ts < post_ts
+        if violation:
+            violations += 1
+        to_fund = str(req["to_fund"]).upper()
+        req_day = pd.Timestamp(dt.date())
+        req_pos = int(idx.searchsorted(req_day, side="left"))
+        post_pos = int(idx.searchsorted(post_ts, side="left"))
+        req_px = float(prices[to_fund].iloc[min(req_pos, len(idx) - 1)]) if to_fund in prices.columns and len(idx) else None
+        fill_px = float(prices[to_fund].iloc[min(post_pos, len(idx) - 1)]) if to_fund in prices.columns and len(idx) else None
+        if fill_px is not None and slippage_bps:
+            fill_px = fill_px * (1.0 + float(slippage_bps) / 10000.0)
+        slip = ((fill_px - req_px) / req_px) if (req_px and fill_px is not None and req_px > 0) else 0.0
+        total_slip += slip
+        rows.append({
+            "requested_at": dt.isoformat(),
+            "from_fund": str(req.get("from_fund", "G")).upper(),
+            "to_fund": to_fund,
+            "required_posting_date": post_d.isoformat(),
+            "simulated_fill_date": sim_ts.date().isoformat(),
+            "lookahead_violation": violation,
+            "request_day_price": req_px,
+            "execution_price": fill_px,
+            "execution_slippage": round(slip, 6),
+        })
+    return {
+        "passed": violations == 0,
+        "violation_count": violations,
+        "slippage_bps": float(slippage_bps),
+        "cumulative_slippage": round(total_slip, 6),
+        "audited_switches": rows,
+    }

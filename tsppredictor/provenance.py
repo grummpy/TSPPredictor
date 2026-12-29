@@ -144,3 +144,46 @@ def reproduce(reference_dist: Path, work_dir: Path) -> dict:
     result = compare_builds(Path(reference_dist), Path(work_dir))
     result["reference_revision"] = (ref_manifest.get("source") or {}).get("revision")
     return result
+
+def compute_dataset_sha256(snapshot_dir: Path) -> str:
+    """Compute a deterministic combined SHA-256 over all canonical files in ``snapshot_dir``."""
+    root = Path(snapshot_dir)
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(".") or "/." in rel:
+            continue
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha256_file(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def stamp_report_provenance(
+    content: str,
+    snapshot_dir: Path,
+    fmt: str = "markdown",
+    generated_at: str | None = None,
+) -> dict:
+    """Stamp an HTML or Markdown daily report with the input dataset SHA-256."""
+    dataset_sha = compute_dataset_sha256(snapshot_dir)
+    ts = generated_at or datetime.now(UTC).isoformat()
+    fmt_l = fmt.lower().strip()
+    if fmt_l == "html":
+        meta = f"<!-- tsp-dataset-sha256: {dataset_sha} generated-at: {ts} -->"
+        footer = f'<footer class="tsp-provenance" data-dataset-sha256="{dataset_sha}">Dataset SHA-256: <code>{dataset_sha[:16]}</code> (full: {dataset_sha})</footer>'
+        if "</body>" in content:
+            stamped = content.replace("</body>", f"{footer}\n{meta}\n</body>", 1)
+        else:
+            stamped = f"{content}\n{footer}\n{meta}\n"
+    else:
+        stamped = f"{content.rstrip()}\n\n---\n_Provenance — Input Dataset SHA-256: {dataset_sha} · Generated: {ts}_\n"
+    return {
+        "dataset_sha256": dataset_sha,
+        "generated_at": ts,
+        "format": fmt_l,
+        "stamped_content": stamped,
+    }

@@ -208,3 +208,40 @@ def release_context(entry: Mapping, window_days: int = 3) -> list[dict]:
     decided = date.fromisoformat(str(entry["date"]))
     return [{"series": r.series, "reference_month": r.reference_month, "released": r.release_date.isoformat()}
             for r in releases_between(decided - timedelta(days=window_days), decided)]
+
+def attribute_journal_outcomes(
+    entries: Iterable[Mapping],
+    prices: pd.DataFrame,
+    horizons: tuple[int, ...] = (5, 20),
+) -> dict:
+    """Link each journal entry to subsequent 5-day and 20-day actual TSP fund returns."""
+    rows = []
+    for entry in entries:
+        outcomes = {}
+        for h in horizons:
+            outcomes[f"{h}d"] = entry_outcome(entry, h, prices)
+        rows.append({
+            "id": entry.get("id"),
+            "date": entry.get("date"),
+            "fund": entry.get("fund"),
+            "confidence": entry.get("confidence"),
+            "reason": entry.get("reason", ""),
+            "outcomes": outcomes,
+        })
+    summary = {}
+    for h in horizons:
+        key = f"{h}d"
+        settled = [r["outcomes"][key] for r in rows if r["outcomes"][key].get("status") == "complete"]
+        rets = [o["return"] for o in settled if o["return"] is not None]
+        beats = [o["beat_g"] for o in settled if o["beat_g"] is not None]
+        summary[key] = {
+            "settled_count": len(settled),
+            "mean_return": float(np.mean(rets)) if rets else None,
+            "beat_g_rate": float(np.mean(beats)) if beats else None,
+        }
+    return {
+        "entries": rows,
+        "summary": summary,
+        "horizons": list(horizons),
+        "not_advice": NOT_ADVICE,
+    }

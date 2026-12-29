@@ -964,3 +964,9 @@ def entry(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(entry())
+
+def cutoff_countdown_banner(now: datetime | None = None) -> dict:
+    """Surface the exact ET business-hour countdown to the noon TSP IFT cutoff in daily_lab."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner
+
+    return ift_cutoff_countdown_banner(now=now)

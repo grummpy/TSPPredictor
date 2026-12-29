@@ -140,13 +140,38 @@ def refresh_reflection_news() -> None:
 
 
 @app.command()
-def build() -> None:
-    """Run the walk-forward models and write dist/."""
-    from tsppredictor.build import run_build
+def build(
+    diff: bool = typer.Option(False, "--diff", help="Dry-run diff preview vs previous saved report before exporting."),
+) -> None:
+    """Run the walk-forward models and write dist/ (or preview diff with --diff)."""
+    import os
+    import tempfile
 
+    from tsppredictor.build import run_build
+    from tsppredictor.dec28_pack import dry_run_allocation_diff, ift_cutoff_countdown_banner
+
+    prev_path = dist_dir() / "data" / "today.json"
+    previous = json.loads(prev_path.read_text(encoding='utf-8')) if prev_path.exists() else None
+    if diff:
+        with tempfile.TemporaryDirectory(prefix='tsp-diff-') as tmp:
+            prev_env = os.environ.get("TSP_DIST_DIR")
+            os.environ["TSP_DIST_DIR"] = tmp
+            try:
+                result = run_build()
+            finally:
+                if prev_env is None:
+                    os.environ.pop("TSP_DIST_DIR", None)
+                else:
+                    os.environ["TSP_DIST_DIR"] = prev_env
+        preview = dry_run_allocation_diff(result["today"], previous)
+        typer.echo(preview["preview_text"])
+        typer.echo(ift_cutoff_countdown_banner()["banner"])
+        typer.echo(NOT_ADVICE)
+        return
     result = run_build()
     today = result["today"]
     typer.echo(f"data_as_of {result['meta']['data_as_of']} signal {today['fund']} stance {today['stance']}")
+    typer.echo(ift_cutoff_countdown_banner()["banner"])
     typer.echo(NOT_ADVICE)
 
 
@@ -518,3 +543,16 @@ def dec01_addons(
         sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
         (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
     typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+@app.command("dec28")
+def dec28_addons(
+    out_dir: Path = typer.Option(Path("dist/dec28"), "--out-dir", help="Output folder for Dec 28 add-on reports."),
+) -> None:
+    """Render the 10 Dec 28 Idea Pack add-on programs and print the ET IFT cutoff countdown."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner, render_dec28_addons
+
+    banner = ift_cutoff_countdown_banner()
+    rendered = render_dec28_addons(out_dir)
+    typer.echo(banner["banner"])
+    typer.echo(json.dumps(rendered, indent=2))
+    typer.echo(NOT_ADVICE)
