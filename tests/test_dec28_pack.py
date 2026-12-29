@@ -553,3 +553,36 @@ def test_codex_r3_fixes(tmp_path, monkeypatch, snap):
     pacer = addon_tax_bracket_contribution_pacer(130_000, 23_500, 4, elective_limit=23_500)
     assert pacer["match_clip_risk"] is True
     assert pacer["warning"] is not None
+
+def test_codex_r4_fixes(tmp_path, monkeypatch, snap):
+    # 1. tsp_share_price_csv_verifier returns verified=False when no cells overlap
+    no_overlap = tsp_share_price_csv_verifier("Date,G Fund,C Fund\n2099-01-02,20.0,150.0\n", cached_prices=snap.daily)
+    assert no_overlap["compared_cells"] == 0 and no_overlap["verified"] is False
+
+    # 2. remaining_ifts_this_month ignores diary transfers after ref_date
+    from datetime import date as _date
+
+    from tsppredictor.journal_insights import record_ift
+
+    monkeypatch.setattr("tsppredictor.paths.user_dir", lambda: tmp_path)
+    record_ift(tmp_path, when=_date(2026, 12, 10), from_mix="G", to_mix="C", reason="Later 1")
+    record_ift(tmp_path, when=_date(2026, 12, 20), from_mix="C", to_mix="S", reason="Later 2")
+    rem_early = remaining_ifts_this_month("2026-12-05")
+    assert rem_early["unrestricted_used"] == 0 and rem_early["unrestricted_remaining"] == 2
+
+    # 3. 60/40 turnover is 0 when returns are 0 (not fabricated 2.0)
+    flat = pd.DataFrame({
+        "month": ["2025-01"], "C Fund": [0.0], "F Fund": [0.0], "G Fund": [0.0],
+        "S Fund": [0.0], "I Fund": [0.0], "L 2040": [0.0],
+    })
+    sc = export_monthly_scorecard_csv("2025-01", monthly_df=flat)
+    row_60_40 = next(r for r in sc["rows"] if r["portfolio"] == "60/40 C-F")
+    assert row_60_40["turnover_pct"] == 0.0
+
+    # 4. Deeply inverted yield curve (spread <= -0.25) is classified as flat_or_inverted_curve
+    idx = pd.bdate_range("2024-01-02", periods=70)
+    px = pd.DataFrame({"C": np.linspace(50, 55, 70), "F": np.linspace(20, 21, 70)}, index=idx)
+    h15_inv = pd.DataFrame({"ust_10y": np.linspace(4.0, 5.0, 70), "spread_10y_3m": [-0.80] * 70}, index=idx)
+    atlas = addon_bond_vs_equity_regime_atlas(prices=px, h15=h15_inv)
+    regimes = {r["regime"] for r in atlas["regimes"]}
+    assert regimes == {"flat_or_inverted_curve"}

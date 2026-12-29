@@ -254,13 +254,18 @@ def remaining_ifts_this_month(
     monthly_events = []
 
     if entries is None:
-        from tsppredictor.journal_insights import ift_month_summary
+        from tsppredictor.journal_insights import read_ift_diary
         from tsppredictor.paths import user_dir
 
-        summary = ift_month_summary(user_dir(), f"{ref_date.year:04d}-{ref_date.month:02d}")
-        used_unrestricted = int(summary["unrestricted_used"])
-        g_only_moves = int(summary["over_limit_logged"])
-        monthly_events = list(summary["transfers"])
+        ym_str = f"{ref_date.year:04d}-{ref_date.month:02d}"
+        ref_iso = ref_date.isoformat()
+        rows = [
+            row for row in read_ift_diary(user_dir())
+            if row.get("month") == ym_str and str(row.get("date", ""))[:10] <= ref_iso
+        ]
+        used_unrestricted = min(UNRESTRICTED_PER_MONTH, len(rows))
+        g_only_moves = max(0, len(rows) - UNRESTRICTED_PER_MONTH)
+        monthly_events = rows
     else:
         acct = TransferBook(calendar=cal)
         sorted_entries = sorted(entries, key=lambda r: str(r.get("date", "")))
@@ -725,10 +730,10 @@ def export_monthly_scorecard_csv(
         if col in hist.columns
     )
     rows = [
-        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": round(actual_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(actual_hist) * 100, 4), "turnover_pct": 0.0},
-        {"month": str(ym)[:7], "portfolio": "60/40 C-F", "return_pct": round(bench_60_40 * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(0.6 * pd.to_numeric(hist["C Fund"], errors="coerce").fillna(0) + 0.4 * pd.to_numeric(hist["F Fund"], errors="coerce").fillna(0)) * 100, 4), "turnover_pct": 2.0},
+        {"month": str(ym)[:7], "portfolio": "Actual Mix", "return_pct": round(actual_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(actual_hist) * 100, 4), "turnover_pct": None},
+        {"month": str(ym)[:7], "portfolio": "60/40 C-F", "return_pct": round(bench_60_40 * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(0.6 * pd.to_numeric(hist["C Fund"], errors="coerce").fillna(0) + 0.4 * pd.to_numeric(hist["F Fund"], errors="coerce").fillna(0)) * 100, 4), "turnover_pct": round(abs((0.60 * (1.0 + c_ret)) / max(1e-9, 1.0 + bench_60_40) - 0.60) * 100, 4)},
         {"month": str(ym)[:7], "portfolio": "100% C Fund", "return_pct": round(c_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["C Fund"]) * 100, 4), "turnover_pct": 0.0},
-        {"month": str(ym)[:7], "portfolio": "L-2040", "return_pct": round(l2040_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["L 2040"]) * 100, 4), "turnover_pct": 1.0},
+        {"month": str(ym)[:7], "portfolio": "L-2040", "return_pct": round(l2040_ret * 100, 4), "trailing_12m_dd_pct": round(_trail_dd(hist["L 2040"]) * 100, 4), "turnover_pct": None},
     ]
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=["month", "portfolio", "return_pct", "trailing_12m_dd_pct", "turnover_pct"])
@@ -1103,7 +1108,7 @@ def addon_bond_vs_equity_regime_atlas(
     joined = joined.dropna()
 
     def _classify(r: pd.Series) -> str:
-        if abs(float(r["spread_10y_3m"])) < 0.25:
+        if float(r["spread_10y_3m"]) <= 0.25:
             return "flat_or_inverted_curve"
         if float(r["rate_chg_63d"]) >= 0.25:
             return "rising_rates"

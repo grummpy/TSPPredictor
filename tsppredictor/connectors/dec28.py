@@ -435,6 +435,7 @@ def tsp_share_price_csv_verifier(
     overlap_dates = downloaded_norm.index.intersection(cached.index)
     funds = [f for f in ("G", "F", "C", "S", "I") if f in downloaded_norm.columns and f in cached.columns]
     discrepancies = []
+    compared_cells = 0
     max_abs_diff = 0.0
     for dt in overlap_dates:
         for f in funds:
@@ -442,6 +443,7 @@ def tsp_share_price_csv_verifier(
             b = float(cached.loc[dt, f])
             if pd.isna(a) or pd.isna(b):
                 continue
+            compared_cells += 1
             diff = abs(a - b)
             if diff > max_abs_diff:
                 max_abs_diff = diff
@@ -455,7 +457,8 @@ def tsp_share_price_csv_verifier(
                 })
     new_dates = [d.date().isoformat() for d in downloaded_norm.index.difference(cached.index)]
     return {
-        "verified": len(discrepancies) == 0,
+        "verified": compared_cells > 0 and len(discrepancies) == 0,
+        "compared_cells": compared_cells,
         "downloaded_rows": int(len(downloaded_norm)),
         "overlap_rows": int(len(overlap_dates)),
         "new_dates_count": len(new_dates),
