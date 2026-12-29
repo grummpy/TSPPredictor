@@ -243,3 +243,140 @@ def test_lookahead_detector_on_real_features(snap, prices):
 
     result = d.lookahead_leak_detector(features_fn, prices, loc=400)
     assert result["ok"] is True, result
+
+
+# ---------------------------------------------------------------- review fixes (Codex on 6de47ea)
+def test_recovery_uses_months_after_the_recession(snap):
+    ranks = {(r["fund"], r["peak"]): r for r in d.rankDrawdownRecoveryWindows(snap.monthly)}
+    # Both bundled recessions recover well after the NBER trough.
+    c_gfc = ranks[("C", "2007-12")]
+    assert c_gfc["trough"] == "2009-06"
+    assert c_gfc["months_to_recovery"] == 26 and c_gfc["recovery_month"] == "2011-04"
+    c_covid = ranks[("C", "2020-02")]
+    assert c_covid["months_to_recovery"] == 2 and c_covid["recovery_month"] == "2020-05"
+    c_dotcom = ranks[("C", "2001-03")]
+    assert c_dotcom["months_to_recovery"] == 39 and c_dotcom["recovery_month"] == "2004-12"
+    # Depth is still measured inside the recession window only.
+    assert c_gfc["depth"] == pytest.approx(-0.484344, abs=1e-6)
+
+
+def test_recovery_stays_none_when_history_never_regains_peak():
+    monthly = pd.DataFrame(
+        {
+            "month": ["2007-12", "2008-01", "2008-02", "2008-03", "2008-04"],
+            "C Fund": [0.0, -10.0, -10.0, 5.0, 5.0],
+        }
+    )
+    rows = [r for r in d.rankDrawdownRecoveryWindows(monthly) if r["fund"] == "C" and r["peak"] == "2007-12"]
+    assert rows and rows[0]["months_to_recovery"] is None and rows[0]["recovery_month"] is None
+
+
+def test_recovery_found_after_recession_in_synthetic_history():
+    monthly = pd.DataFrame(
+        {
+            "month": ["2020-02", "2020-03", "2020-04", "2020-05", "2020-06"],
+            "C Fund": [0.0, -20.0, 0.0, 10.0, 20.0],
+        }
+    )
+    rows = [r for r in d.rankDrawdownRecoveryWindows(monthly) if r["fund"] == "C" and r["peak"] == "2020-02"]
+    assert rows
+    # Wealth: Feb 1.0, Mar 0.8, Apr 0.8, May 0.88, Jun 1.056. March trough back to 1.0 in June.
+    assert rows[0]["months_to_recovery"] == 3 and rows[0]["recovery_month"] == "2020-06"
+
+
+def _sleep_rows(html_text):
+    import re as _re
+
+    rows = []
+    for tr in _re.findall(r"<tr>(.*?)</tr>", html_text)[1:]:
+        rows.append(_re.findall(r"<td>(.*?)</td>", tr))
+    return rows
+
+
+def test_sleep_test_reports_portfolio_drawdown_not_terminal_return(snap):
+    html_text = d.drawdown_sleep_test({"C": 1.0}, snap=snap)
+    rows = {r[0]: r for r in _sleep_rows(html_text)}
+    header = __import__("re").findall(r"<th>(.*?)</th>", html_text)
+    dd_col = header.index("mix_drawdown")
+    total_col = header.index("mix_total_return")
+    covid = rows["2020"]
+    # 100% C fell about 33.83% peak to trough in 2020 even though the window ended up +4.37%.
+    assert float(covid[dd_col]) == pytest.approx(-0.3383, abs=5e-4)
+    assert float(covid[total_col]) == pytest.approx(0.0437, abs=5e-4)
+    assert float(rows["2008"][dd_col]) == pytest.approx(-0.5522, abs=5e-4)
+    for row in rows.values():
+        assert float(row[dd_col]) <= 0.0
+
+
+def test_sleep_test_mixed_allocation_path(snap):
+    html_text = d.drawdown_sleep_test({"G": 0.4, "C": 0.6}, snap=snap)
+    header = __import__("re").findall(r"<th>(.*?)</th>", html_text)
+    rows = {r[0]: r for r in _sleep_rows(html_text)}
+    dd_col = header.index("mix_drawdown")
+    dollars_col = header.index("drawdown_dollars")
+    assert float(rows["2020"][dd_col]) == pytest.approx(-0.2025, abs=5e-4)
+    assert float(rows["2020"][dollars_col]) < 0
+
+
+def _two_account_log():
+    from datetime import datetime
+
+    from tsppredictor.rules.ift import TransferBook
+
+    cal = TSPCalendar(load_snapshot().daily.index)
+    book = TransferBook(cal)
+    book.request("civilian", datetime(2026, 3, 3, 10, tzinfo=ET), "C")
+    book.request("uniformed", datetime(2026, 3, 3, 10, tzinfo=ET), "S")
+    return book.log
+
+
+def test_ift_budget_is_scoped_to_one_account():
+    log = _two_account_log()
+    civ = d.checkIftBudgetRemaining("2026-03", log, account="civilian")
+    uni = d.checkIftBudgetRemaining("2026-03", log, account="uniformed")
+    assert civ["unrestricted_used"] == 1 and civ["unrestricted_remaining"] == 1
+    assert uni["unrestricted_used"] == 1 and uni["unrestricted_remaining"] == 1
+    mixed = d.checkIftBudgetRemaining("2026-03", log)
+    assert mixed["account_required"] is True
+    assert mixed["accounts"]["civilian"]["unrestricted_remaining"] == 1
+    assert mixed["accounts"]["uniformed"]["unrestricted_remaining"] == 1
+    assert mixed["unrestricted_remaining"] == 1
+
+
+def test_rebalance_checklist_does_not_pool_account_quotas():
+    log = _two_account_log()
+    for account in ("civilian", "uniformed"):
+        check = d.generateMonthlyRebalanceChecklist(
+            {"S": 1.0} if account == "civilian" else {"C": 1.0},
+            currentMix={"C": 1.0} if account == "civilian" else {"S": 1.0},
+            month="2026-03",
+            trade_log=log,
+            account=account,
+        )
+        assert check["allowed"] is True
+        assert check["budget"]["unrestricted_remaining"] == 1
+    mixed = d.generateMonthlyRebalanceChecklist(
+        {"S": 1.0}, currentMix={"C": 1.0}, month="2026-03", trade_log=log
+    )
+    assert mixed["allowed"] is True
+    assert any("separate monthly quotas" in step for step in mixed["steps"])
+
+
+def test_ift_budget_blocks_only_when_that_account_is_exhausted():
+    from datetime import datetime
+
+    from tsppredictor.rules.ift import TransferBook
+
+    cal = TSPCalendar(load_snapshot().daily.index)
+    book = TransferBook(cal)
+    book.request("civilian", datetime(2026, 3, 3, 10, tzinfo=ET), "C")
+    book.request("civilian", datetime(2026, 3, 4, 10, tzinfo=ET), "S")
+    book.request("uniformed", datetime(2026, 3, 3, 10, tzinfo=ET), "I")
+    civ = d.generateMonthlyRebalanceChecklist(
+        {"I": 1.0}, currentMix={"S": 1.0}, month="2026-03", trade_log=book.log, account="civilian"
+    )
+    uni = d.generateMonthlyRebalanceChecklist(
+        {"C": 1.0}, currentMix={"I": 1.0}, month="2026-03", trade_log=book.log, account="uniformed"
+    )
+    assert civ["allowed"] is False
+    assert uni["allowed"] is True and uni["budget"]["unrestricted_remaining"] == 1

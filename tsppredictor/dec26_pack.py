@@ -363,14 +363,22 @@ def stamp_report_payload(payload: dict, seed: int = 0) -> dict:
 
 
 # ---------------------------------------------------------------- 10 functions (camelCase as specified)
-def checkIftBudgetRemaining(month, tradeLog) -> dict:
-    """Remaining unrestricted IFTs and G-Fund-only moves for a calendar month."""
-    key = _as_month(month)
-    rows = []
-    for raw in tradeLog or []:
-        row_month = raw.get("month") or _as_month(raw.get("date") or raw.get("posting_date") or "")
-        if row_month == key and raw.get("accepted", True):
-            rows.append(raw)
+IFT_ACCOUNTS = ("civilian", "uniformed")
+
+
+def _ift_account(value) -> str | None:
+    """Normalize an account label; None when the row or caller names no account."""
+    if value is None:
+        return None
+    text = str(value).strip().lower().replace("_", "-").replace(" ", "-")
+    if not text:
+        return None
+    if text in {"uniformed-services", "uniformed-service", "military"}:
+        return "uniformed"
+    return text
+
+
+def _ift_budget_for_rows(key: str, rows: list[Mapping], account: str | None) -> dict:
     unrestricted = 0
     g_only_after = 0
     current = None
@@ -387,6 +395,7 @@ def checkIftBudgetRemaining(month, tradeLog) -> dict:
     left = max(0, 2 - unrestricted)
     return {
         "month": key,
+        "account": account,
         "unrestricted_used": unrestricted,
         "unrestricted_remaining": left,
         "g_only_after_limit": g_only_after,
@@ -394,6 +403,42 @@ def checkIftBudgetRemaining(month, tradeLog) -> dict:
         "current": current,
         "rule": "After two unrestricted IFTs, only moves that do not decrease G or increase F/C/S/I remain.",
     }
+
+
+def checkIftBudgetRemaining(month, tradeLog, account=None) -> dict:
+    """Remaining unrestricted IFTs and G-Fund-only moves for one account in a calendar month.
+
+    Civilian and uniformed-services accounts keep separate monthly quotas, and every
+    ``TransferBook.log`` row names its ``account``. Pass ``account`` to count only that
+    account. When no account is given and the log mixes several accounts, the quotas are
+    not pooled: the result carries one budget per account under ``"accounts"``, and the
+    top-level counters describe the account with the most unrestricted IFTs left (the
+    least restrictive reading), with ``"account_required": True``.
+    """
+    key = _as_month(month)
+    wanted = _ift_account(account)
+    rows = []
+    for raw in tradeLog or []:
+        row_month = raw.get("month") or _as_month(raw.get("date") or raw.get("posting_date") or "")
+        if row_month == key and raw.get("accepted", True):
+            rows.append(raw)
+    if wanted is not None:
+        # Rows without an account label belong to a single-account log and stay counted.
+        mine = [row for row in rows if _ift_account(row.get("account")) in (None, wanted)]
+        return _ift_budget_for_rows(key, mine, wanted)
+    labeled = sorted({a for a in (_ift_account(row.get("account")) for row in rows) if a is not None})
+    if len(labeled) <= 1:
+        return _ift_budget_for_rows(key, rows, labeled[0] if labeled else None)
+    per_account = {}
+    for name in labeled:
+        mine = [row for row in rows if _ift_account(row.get("account")) in (None, name)]
+        per_account[name] = _ift_budget_for_rows(key, mine, name)
+    best = max(labeled, key=lambda name: (per_account[name]["unrestricted_remaining"], name == "civilian"))
+    out = dict(per_account[best])
+    out["account"] = None
+    out["account_required"] = True
+    out["accounts"] = per_account
+    return out
 
 
 def simulateCutoffDelayImpact(signals, prices) -> dict:
@@ -463,7 +508,9 @@ def auditMacroFeatureVintage(asOfDate) -> dict:
 
 
 def rankDrawdownRecoveryWindows(fundSeries) -> list[dict]:
-    """Peak-to-trough depth and months-to-recovery for C/S/I/F/G across NBER recessions."""
+    """Peak-to-trough depth inside each NBER recession and months from that trough until the fund
+    regains its pre-drawdown peak, searching the fund history after the recession ends too.
+    ``months_to_recovery`` is None only when the fund has not recovered by the end of the data."""
     from tsppredictor.data.snapshot import load_snapshot
 
     snap = load_snapshot()
@@ -486,17 +533,27 @@ def rankDrawdownRecoveryWindows(fundSeries) -> list[dict]:
             rets = pd.to_numeric(monthly.loc[mask, col], errors="coerce").to_numpy(dtype=float)
             if np.isfinite(rets).sum() < 2:
                 continue
-            wealth = np.cumprod(1.0 + np.where(np.isfinite(rets), rets / 100.0, 0.0))
+            # The drawdown itself is measured inside the recession window, but recovery often
+            # comes after the NBER trough, so the wealth path continues to the end of the history.
+            later = month >= start
+            path_months = month.loc[later].tolist()
+            path_rets = pd.to_numeric(monthly.loc[later, col], errors="coerce").to_numpy(dtype=float)
+            wealth_path = np.cumprod(1.0 + np.where(np.isfinite(path_rets), path_rets / 100.0, 0.0))
+            in_window = np.array([m <= end for m in path_months], dtype=bool)
+            wealth = wealth_path[in_window]
             peak_w = np.maximum.accumulate(wealth)
             dd = wealth / peak_w - 1.0
             depth = float(dd.min())
-            trough_i = int(np.argmin(dd))
+            trough_pos = int(np.argmin(dd))
+            trough_i = int(np.flatnonzero(in_window)[trough_pos])
             recover = None
-            after = wealth[trough_i:]
-            target = peak_w[trough_i]
+            recovery_month = None
+            after = wealth_path[trough_i:]
+            target = peak_w[trough_pos]
             hits = np.where(after >= target - 1e-12)[0]
             if len(hits):
                 recover = int(hits[0])
+                recovery_month = path_months[trough_i + recover]
             rows.append(
                 {
                     "fund": fund,
@@ -504,6 +561,7 @@ def rankDrawdownRecoveryWindows(fundSeries) -> list[dict]:
                     "trough": end,
                     "depth": round(depth, 6),
                     "months_to_recovery": recover,
+                    "recovery_month": recovery_month,
                 }
             )
     rows.sort(key=lambda r: (r["depth"], r["fund"], r["peak"]))
@@ -683,12 +741,17 @@ def detectSnapshotStalenessBySource(snapshot_dir: Path | None = None, today: dat
     return rows
 
 
-def generateMonthlyRebalanceChecklist(targetMix, currentMix=None, month: str | None = None, trade_log=None) -> dict:
-    """Plain-English IFT steps: current vs target, and whether the move consumes an unrestricted IFT."""
+def generateMonthlyRebalanceChecklist(
+    targetMix, currentMix=None, month: str | None = None, trade_log=None, account=None
+) -> dict:
+    """Plain-English IFT steps: current vs target, and whether the move consumes an unrestricted IFT.
+
+    ``account`` ("civilian" or "uniformed") selects which account's monthly IFT quota applies.
+    """
     target = _weights(targetMix)
     current = _weights(currentMix if currentMix is not None else "G")
     month = month or date.today().strftime("%Y-%m")
-    budget = checkIftBudgetRemaining(month, trade_log or [])
+    budget = checkIftBudgetRemaining(month, trade_log or [], account=account)
     g_only = is_g_only_move(current, target)
     same = bool(np.allclose(current, target, atol=1e-8))
     consumes = (not same) and (budget["unrestricted_remaining"] > 0 or not g_only)
@@ -710,8 +773,17 @@ def generateMonthlyRebalanceChecklist(targetMix, currentMix=None, month: str | N
             steps.append(
                 f"This posts as unrestricted IFT #{budget['unrestricted_used'] + 1} of 2 for {month}."
             )
+    if budget.get("account_required"):
+        parts = ", ".join(
+            f"{name}: {info['unrestricted_remaining']} left" for name, info in sorted(budget["accounts"].items())
+        )
+        steps.append(
+            "The trade log mixes accounts with separate monthly quotas; pass account to check one of them "
+            f"({parts})."
+        )
     return {
         "month": month,
+        "account": budget.get("account"),
         "current": {fund: round(float(current[i]) * 100.0, 2) for i, fund in enumerate(FUNDS)},
         "target": {fund: round(float(target[i]) * 100.0, 2) for i, fund in enumerate(FUNDS)},
         "g_only": g_only,
@@ -737,9 +809,11 @@ generate_monthly_rebalance_checklist = generateMonthlyRebalanceChecklist
 
 
 # ---------------------------------------------------------------- 10 add-on programs
-def ift_calendar_cutoff_desk(month: str, trade_log=None, calendar: TSPCalendar | None = None) -> str:
+def ift_calendar_cutoff_desk(
+    month: str, trade_log=None, calendar: TSPCalendar | None = None, account=None
+) -> str:
     year, mon = (int(x) for x in month.split("-"))
-    budget = checkIftBudgetRemaining(month, trade_log or [])
+    budget = checkIftBudgetRemaining(month, trade_log or [], account=account)
     start = date(year, mon, 1)
     end = (date(year + (mon == 12), mon % 12 + 1, 1) - timedelta(days=1))
     holidays = projected_holidays(year)
@@ -758,11 +832,18 @@ def ift_calendar_cutoff_desk(month: str, trade_log=None, calendar: TSPCalendar |
             }
         )
         cursor += timedelta(days=1)
-    body = (
-        f"<p>Unrestricted IFTs remaining in {html.escape(month)}: "
-        f"{budget['unrestricted_remaining']} of 2. G-only moves remain allowed after the limit.</p>"
-        + _table(rows)
-    )
+    if budget.get("account_required"):
+        summary = "; ".join(
+            f"{html.escape(name)}: {info['unrestricted_remaining']} of 2"
+            for name, info in sorted(budget["accounts"].items())
+        )
+        lead = f"<p>Unrestricted IFTs remaining in {html.escape(month)} by account: {summary}. "
+    else:
+        lead = (
+            f"<p>Unrestricted IFTs remaining in {html.escape(month)}: "
+            f"{budget['unrestricted_remaining']} of 2. "
+        )
+    body = lead + "G-only moves remain allowed after the limit.</p>" + _table(rows)
     return _page(f"TSP IFT Calendar & Cutoff Desk {month}", body, "Federal holidays and noon ET cutoffs.")
 
 
@@ -911,43 +992,68 @@ def contribution_planner_page(**kwargs) -> str:
     return _page("Tax-Deferred vs Roth TSP Contribution Planner", _table(rows), plan["note"])
 
 
+SLEEP_TEST_WINDOWS = {
+    "gfc_2007_2009": ("2008", "2007-10-09", "2009-03-09"),
+    "covid_2020": ("2020", "2020-02-19", "2020-08-31"),
+    "calendar_2022": ("2022", "2021-12-31", "2022-12-30"),
+}
+
+
+def portfolio_window_path(prices: pd.DataFrame, weights: np.ndarray, start: str, end: str) -> pd.Series:
+    """Buy-and-hold wealth path (starting at 1.0) of a static mix over a daily window.
+
+    Each fund grows with its own share price from the first session, so the mix drifts
+    with performance instead of being rebalanced. Funds with zero weight are ignored.
+    """
+    index = pd.DatetimeIndex(prices.index)
+    mask = (index >= pd.Timestamp(start)) & (index <= pd.Timestamp(end))
+    used = [fund for i, fund in enumerate(FUNDS) if weights[i] > 0]
+    if not used:
+        return pd.Series(dtype=float)
+    frame = prices.loc[mask, used].apply(pd.to_numeric, errors="coerce")
+    frame = frame.where(frame > 0).dropna()
+    if len(frame) < 2:
+        return pd.Series(dtype=float)
+    relative = frame.to_numpy(dtype=float) / frame.to_numpy(dtype=float)[0]
+    path = relative @ np.array([weights[FUNDS.index(fund)] for fund in used], dtype=float)
+    return pd.Series(path, index=frame.index)
+
+
 def drawdown_sleep_test(allocation, balance: float = 100000.0, snap=None) -> str:
+    """Worst peak-to-trough loss a static mix endured inside each historical stress window."""
+    from tsppredictor.backtest.metrics import max_drawdown
     from tsppredictor.data.snapshot import load_snapshot
-    from tsppredictor.studies import stress_report
 
     snap = snap or load_snapshot()
     weights = _weights(allocation)
     prices = snap.daily[["G", "F", "C", "S", "I"]]
-    report = stress_report(prices, snap.monthly, snap.daily[[c for c in snap.daily.columns if str(c).startswith("L")]])
-    wanted = {"gfc_2007_2009": "2008", "covid_2020": "2020", "calendar_2022": "2022"}
     rows = []
-    for window in report["windows"]:
-        if window["id"] not in wanted:
+    for window_id, (label, start, end) in SLEEP_TEST_WINDOWS.items():
+        path = portfolio_window_path(prices, weights, start, end)
+        if len(path) < 2:
             continue
-        # Approximate mix drawdown as weighted fund total returns over the window.
-        total = 0.0
-        ok = True
-        for i, fund in enumerate(FUNDS):
-            info = window["funds"].get(fund)
-            if not info or info.get("total_return") is None:
-                ok = False
-                break
-            total += weights[i] * float(info["total_return"])
-        if not ok:
-            continue
-        dollars = balance * total
+        values = path.to_numpy(dtype=float)
+        dd, peak_i, trough_i = max_drawdown(values)
+        peak_balance = balance * float(values[peak_i])
+        trough_balance = balance * float(values[trough_i])
         rows.append(
             {
-                "episode": wanted[window["id"]],
-                "mix_total_return": round(total, 4),
-                "dollar_swing": round(dollars, 2),
-                "ending_balance": round(balance + dollars, 2),
+                "episode": label,
+                "window": f"{start} to {end}",
+                "mix_drawdown": round(float(dd), 4),
+                "drawdown_dollars": round(trough_balance - peak_balance, 2),
+                "peak_balance": round(peak_balance, 2),
+                "trough_balance": round(trough_balance, 2),
+                "mix_total_return": round(float(values[-1] - 1.0), 4),
+                "ending_balance": round(balance * float(values[-1]), 2),
             }
         )
     return _page(
         "Drawdown Sleep-Test Simulator",
-        _table(rows) + f"<p>Hypothetical starting balance ${balance:,.0f}.</p>",
-        "Historical windows applied to a static mix. Not a forecast.",
+        _table(rows)
+        + f"<p>Hypothetical starting balance ${balance:,.0f}. mix_drawdown is the worst peak-to-trough "
+        "loss of the mix inside the window; mix_total_return is the change from the first to the last session.</p>",
+        "Historical windows applied to a static buy-and-hold mix. Not a forecast.",
     )
 
 
