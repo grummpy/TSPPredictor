@@ -631,6 +631,14 @@ def credit_spread_hy_oas_connector(
 # ---------------------------------------------------------------------------
 
 
+def _first_present(payload: Mapping, *keys: str) -> object:
+    for key in keys:
+        value = payload.get(key)
+        if value is not None and str(value).strip() != "":
+            return value
+    return ""
+
+
 def master_chief_morning_digest_hook(
     daily_payload: Mapping,
     out_path: Path | None = None,
@@ -640,8 +648,9 @@ def master_chief_morning_digest_hook(
     card = {
         "schema": "master_chief_tsp_card_v1",
         "generated_at": datetime.now(UTC).isoformat(),
-        "as_of": str(daily_payload.get("as_of", "")),
-        "signal_fund": str(daily_payload.get("signal_fund", "G")).upper(),
+        # The daily build writes data_as_of and fund; retain the original card aliases.
+        "as_of": str(_first_present(daily_payload, "as_of", "data_as_of")),
+        "signal_fund": str(_first_present(daily_payload, "signal_fund", "fund")).upper(),
         "stance": str(daily_payload.get("stance", "hold")),
         "remaining_ifts": daily_payload.get("remaining_ifts"),
         "cutoff_banner": daily_payload.get("cutoff_banner"),

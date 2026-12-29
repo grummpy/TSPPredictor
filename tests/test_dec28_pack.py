@@ -1028,3 +1028,64 @@ def test_codex_r11_slippage_uses_simulated_fill_date():
     )
     assert later_with_gap["passed"] is True
     assert later_with_gap["audited_switches"][0]["execution_price"] == pytest.approx(110.0)
+
+
+def test_codex_r12_digest_reads_daily_build_fields(tmp_path):
+    import json as _json
+
+    out = tmp_path / "card.json"
+    daily = {"schema_version": 1, "data_as_of": "2026-10-02", "fund": "C", "stance": "risk-on"}
+    result = master_chief_morning_digest_hook(daily, out_path=out, enabled=True)
+    card = _json.loads(out.read_text(encoding="utf-8"))
+    assert result["written"] is True
+    assert card["as_of"] == "2026-10-02"
+    assert card["signal_fund"] == "C"
+    assert card["stance"] == "risk-on"
+
+    legacy = master_chief_morning_digest_hook({"as_of": "2026-09-30", "signal_fund": "s"})["card"]
+    assert legacy["as_of"] == "2026-09-30" and legacy["signal_fund"] == "S"
+
+    missing = master_chief_morning_digest_hook({})["card"]
+    assert missing["as_of"] == "" and missing["signal_fund"] == ""
+
+
+def test_codex_r12_lifecycle_benchmarks_share_custom_dates():
+    idx = pd.bdate_range(end="2026-10-02", periods=600)
+    values = np.linspace(10.0, 20.0, len(idx))
+    df = pd.DataFrame({
+        "C Fund": values,
+        "L 2035": values * 2,
+        "L 2040": values * 3,
+        "L 2045": values * 4,
+    }, index=idx)
+    df.iloc[-252:, df.columns.get_loc("L 2040")] = np.nan
+    df.iloc[-1 - 252, df.columns.get_loc("L 2045")] = np.nan
+    # An interior missing quote does not change the return between shared endpoints.
+    df.iloc[-100, df.columns.get_loc("L 2035")] = np.nan
+
+    res = addon_lifecycle_fund_comparator(custom_weights={"C": 1.0}, raw_daily=df, windows_years=(1, 3))
+    year, longer = res["windows"]
+    assert year["window_start"] == idx[-253].date().isoformat()
+    assert year["window_end"] == idx[-1].date().isoformat()
+    expected = round(values[-1] / values[-253] - 1.0, 6)
+    assert year["L 2035"] == pytest.approx(expected)
+    assert year["vs_L 2035"] == pytest.approx(0.0, abs=2e-6)
+    for b in ("L 2040", "L 2045"):
+        assert year[b] is None
+        assert f"vs_{b}" not in year
+    assert longer["custom_cagr"] is None
+    assert all(longer[b] is None for b in ("L 2035", "L 2040", "L 2045"))
+
+    # Missing prices in a held fund must not be counted as flat daily returns.
+    df["F Fund"] = np.nan
+    zero_weight = addon_lifecycle_fund_comparator(
+        custom_weights={"C": 1.0, "F": 0.0}, raw_daily=df, windows_years=(1,)
+    )["windows"][0]
+    assert zero_weight["custom_cagr"] == pytest.approx(year["custom_cagr"])
+    df.iloc[-50, df.columns.get_loc("C Fund")] = np.nan
+    missing_custom = addon_lifecycle_fund_comparator(
+        custom_weights={"C": 1.0}, raw_daily=df, windows_years=(1,)
+    )["windows"][0]
+    assert missing_custom["custom_cagr"] is None
+    assert missing_custom["L 2035"] == pytest.approx(expected)
+    assert "vs_L 2035" not in missing_custom

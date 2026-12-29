@@ -941,21 +941,38 @@ def addon_lifecycle_fund_comparator(
     for yrs in windows_years:
         days = yrs * 252
         row: dict = {"window_years": yrs, "trading_days": days}
-        if len(custom_idx) > days:
+        held = [col for col, weight in norm_w.items() if weight != 0.0]
+        window_prices = df[held].iloc[-1 - days:] if len(df) > days else None
+        custom_available = len(custom_idx) > days and bool(held) and bool(
+            np.isfinite(window_prices.to_numpy(dtype=float)).all()
+            and (window_prices.to_numpy(dtype=float) > 0).all()
+        )
+        if custom_available:
             c_tot = float(custom_idx.iloc[-1] / custom_idx.iloc[-1 - days] - 1.0)
             row["custom_cagr"] = round((1.0 + c_tot) ** (1.0 / yrs) - 1.0, 6)
         else:
             row["custom_cagr"] = None
+        if len(df) > days:
+            start_at, end_at = df.index[-1 - days], df.index[-1]
+            row["window_start"] = pd.Timestamp(start_at).date().isoformat()
+            row["window_end"] = pd.Timestamp(end_at).date().isoformat()
         for b in benchmarks:
-            s = df[b].dropna()
-            if len(s) > days:
-                b_tot = float(s.iloc[-1] / s.iloc[-1 - days] - 1.0)
-                b_cagr = (1.0 + b_tot) ** (1.0 / yrs) - 1.0
-                row[b] = round(b_cagr, 6)
-                if row["custom_cagr"] is not None:
-                    row[f"vs_{b}"] = round(row["custom_cagr"] - b_cagr, 6)
-            else:
-                row[b] = None
+            row[b] = None
+            if len(df) <= days:
+                continue
+            # Compare against exactly the same dated endpoints as the custom portfolio.
+            start_px = pd.to_numeric(df[b].iloc[-1 - days], errors="coerce")
+            end_px = pd.to_numeric(df[b].iloc[-1], errors="coerce")
+            if pd.isna(start_px) or pd.isna(end_px):
+                continue
+            start_px, end_px = float(start_px), float(end_px)
+            if not (np.isfinite(start_px) and np.isfinite(end_px) and start_px > 0 and end_px > 0):
+                continue
+            b_tot = end_px / start_px - 1.0
+            b_cagr = (1.0 + b_tot) ** (1.0 / yrs) - 1.0
+            row[b] = round(b_cagr, 6)
+            if row["custom_cagr"] is not None:
+                row[f"vs_{b}"] = round(row["custom_cagr"] - b_cagr, 6)
         results.append(row)
 
     return {
