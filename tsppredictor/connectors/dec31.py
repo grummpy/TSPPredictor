@@ -29,6 +29,7 @@ from tsppredictor.data.snapshot import load_snapshot
 from tsppredictor.dec31_pack import (
     FUNDS,
     _clean_prices,
+    _operational_ift_reference,
     _parse_date,
     count_trials,
     explain_signal_change,
@@ -721,7 +722,7 @@ def build_decker_hud_signal_card(
     """Build a local JSON signal card feed for Decker HUD (offline, zero lookahead beyond as_of)."""
     df = _clean_prices(prices)
     if as_of is not None:
-        df = df.loc[: pd.Timestamp(as_of)]
+        df = df.loc[: pd.Timestamp(_parse_date(as_of))]
     if len(df) < 25:
         raise ValueError("Need at least 25 trading days to build Decker HUD signal card.")
 
@@ -730,9 +731,9 @@ def build_decker_hud_signal_card(
     expl = explain_signal_change(prev_d, end_d, prices=df)
     scores = {f: expl['funds'][f]['signal_b'] for f in FUNDS}
     top_fund = max(scores.items(), key=lambda kv: kv[1])[0]
-    ref_date = as_of or date.today()
+    ref_date = _parse_date(as_of) if as_of is not None else date.today()
     stale = list_stale_series(30, as_of=ref_date)
-    ift = next_ift_window(ref_date, cal=TSPCalendar(df.index))
+    ift = next_ift_window(_operational_ift_reference(as_of), cal=TSPCalendar(df.index))
     trials = count_trials(study_id, registry_path=registry_path)
 
     card = {

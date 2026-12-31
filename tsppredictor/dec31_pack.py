@@ -1080,7 +1080,13 @@ def _last_date_in_csv(path: Path) -> date | None:
             if not raw:
                 continue
             try:
-                if re.fullmatch(r"\d{4}", raw):
+                period_end = str(row.get("period_end_yyyymm", "") or "").strip()
+                if re.fullmatch(r"\d{4}", raw) and re.fullmatch(r"\d{6}", period_end):
+                    # Annual rows can be partial years; use the stated coverage end month.
+                    py, pm = int(period_end[:4]), int(period_end[4:6])
+                    nxt = date(py + (1 if pm == 12 else 0), 1 if pm == 12 else pm + 1, 1)
+                    d = nxt - timedelta(days=1)
+                elif re.fullmatch(r"\d{4}", raw):
                     d = date(int(raw), 12, 31)
                 elif re.fullmatch(r"\d{4}-\d{2}", raw):
                     y, m = int(raw[:4]), int(raw[5:7])
@@ -1160,6 +1166,21 @@ def seed_band_series(
             "seeds": n,
         }
     )
+
+
+
+def _operational_ift_reference(as_of: date | datetime | None) -> datetime:
+    """Reference instant for operational IFT windows.
+
+    Live generation (no as_of) uses the current ET time so a passed noon cutoff is respected.
+    A date-only as_of is a closing-price signal date, known only after that day's close, so the
+    same day's noon cutoff has already passed.
+    """
+    if as_of is None:
+        return datetime.now(ET)
+    if isinstance(as_of, datetime):
+        return as_of
+    return datetime(as_of.year, as_of.month, as_of.day, 16, 0, tzinfo=ET)
 
 
 # Item 14: next_ift_window(as_of)
@@ -2017,7 +2038,7 @@ def write_weekly_signal_digest(
     """Write a local-only Friday/weekly Markdown signal digest file (never sent anywhere)."""
     df = _clean_prices(prices)
     if as_of is not None:
-        df = df.loc[: pd.Timestamp(as_of)]
+        df = df.loc[: pd.Timestamp(_parse_date(as_of))]
     if len(df) < 6:
         raise ValueError("Need at least 6 trading days to build a weekly signal digest.")
 
@@ -2025,9 +2046,9 @@ def write_weekly_signal_digest(
     start_ts = df.index[-6]
     wk_rets = {f: round(float(df[f].iloc[-1] / df[f].iloc[-6] - 1.0) * 100.0, 2) for f in FUNDS}
     expl = explain_signal_change(start_ts.date(), end_ts.date(), prices=df)
-    ref_date = as_of or date.today()
+    ref_date = _parse_date(as_of) if as_of is not None else date.today()
     stale = list_stale_series(30, as_of=ref_date)
-    ift_win = next_ift_window(ref_date, cal=TSPCalendar(df.index))
+    ift_win = next_ift_window(_operational_ift_reference(as_of), cal=TSPCalendar(df.index))
     foot = report_footer(study_id, registry_path=registry_path, as_of=ref_date)
 
     lines = [

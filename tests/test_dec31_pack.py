@@ -882,3 +882,26 @@ def test_treasury_fallback_matches_xml_schema():
     assert fb["bc_10year"].notna().any()
     empty = read_treasury_yield_curve_xml()
     assert list(empty.columns) == list(fb.columns)
+
+
+def test_annual_freshness_uses_period_end_month():
+    stale = list_stale_series(30, as_of=date(2026, 12, 31))
+    annual = [s for s in stale if s["series"] == "TSP_ANNUAL_RETURNS"]
+    assert annual, "partial-year 2026 annual row ends 2026-09, which is more than 30 days before 2026-12-31"
+    assert annual[0]["last_date"] == "2026-09-30"
+
+
+def test_operational_ift_window_respects_close_and_noon(real_prices, tmp_path: Path):
+    from tsppredictor.connectors.dec31 import build_decker_hud_signal_card as hud
+
+    # Date-only as_of is a closing-price date: same-day noon cutoff already passed.
+    card = hud(prices=real_prices, as_of=date(2026, 10, 2))
+    assert card["next_ift_window"]["date"] == "2026-10-05"
+    digest = write_weekly_signal_digest(tmp_path / "d.md", as_of=date(2026, 10, 2), prices=real_prices)
+    assert digest["next_ift_date"] == "2026-10-05"
+
+    # Explicit ET datetime keeps its time of day.
+    morning = hud(prices=real_prices, as_of=datetime(2026, 10, 2, 10, 0, tzinfo=ET))
+    assert morning["next_ift_window"]["date"] == "2026-10-02"
+    afternoon = hud(prices=real_prices, as_of=datetime(2026, 10, 2, 13, 0, tzinfo=ET))
+    assert afternoon["next_ift_window"]["date"] == "2026-10-05"
