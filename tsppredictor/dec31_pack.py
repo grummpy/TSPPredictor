@@ -1559,7 +1559,12 @@ def calibration_curve(
         base_rate = float(np.mean(tr_y))
         clamped = max(0.05, min(0.95, base_rate))
         logit_base = math.log(clamped / (1.0 - clamped))
-        preds[i] = 1.0 / (1.0 + math.exp(-(logit_base + 0.5 * z)))
+        logit = logit_base + 0.5 * z
+        if logit >= 0:
+            preds[i] = 1.0 / (1.0 + math.exp(-logit))
+        else:
+            e = math.exp(logit)
+            preds[i] = e / (1.0 + e)
 
     valid = np.isfinite(preds)
     if not valid.any():
@@ -1978,6 +1983,7 @@ def check_agency_match(
         if planned_emp < 0:
             raise ValueError(f"Pay period {idx} employee contribution cannot be negative.")
 
+        exhausted_before = ytd_elective + 1e-9 >= annual_elective_limit
         headroom = max(0.0, annual_elective_limit - ytd_elective)
         actual_emp = min(planned_emp, headroom)
         capped = actual_emp + 1e-9 < planned_emp
@@ -2009,7 +2015,7 @@ def check_agency_match(
         rows.append(row)
         if missed >= 0.01:
             missed_periods.append(row)
-            if capped:
+            if capped or exhausted_before:
                 front_loaded_missed = True
 
     return {

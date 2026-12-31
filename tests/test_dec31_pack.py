@@ -921,3 +921,23 @@ def test_explain_signal_change_keeps_macro_as_context_only(real_prices):
         assert not str(info["top_driver"]).startswith("macro_")
     assert any(c["series"] == "effr" for c in res["macro_context"])
     assert all(c["used_by_signal"] is False for c in res["macro_context"])
+
+
+def test_calibration_sigmoid_is_stable_for_extreme_z():
+    idx = pd.bdate_range("2024-01-02", periods=260)
+    base = pd.Series(100.0, index=idx)
+    prices = pd.DataFrame({f: base.copy() for f in ("G", "F", "C", "S", "I")})
+    # Nearly constant history, then a sharp drop so later z-scores are largely negative.
+    prices["C"] = [100.0 + 1e-6 * (i % 3) for i in range(200)] + [100.0 * (0.97 ** (i + 1)) for i in range(60)]
+    prices["G"] = [100.0 * (1.0001 ** i) for i in range(260)]
+    cal = calibration_curve("C", bins=5, prices=prices, horizon=21)
+    assert cal["evaluated_days"] > 0
+    assert 0.0 <= cal["brier_score"] <= 1.0
+
+
+def test_front_loading_detected_when_later_contributions_are_zero():
+    periods = [{"period": i, "basic_pay": 4000.0, "employee_dollars": 2350.0} for i in range(1, 11)]
+    periods += [{"period": i, "basic_pay": 4000.0, "employee_dollars": 0.0} for i in range(11, 27)]
+    res = check_agency_match(periods, annual_elective_limit=23_500.0)
+    assert res["front_loading_penalty_detected"] is True
+    assert res["total_match_missed"] > 0
