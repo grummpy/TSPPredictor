@@ -269,27 +269,58 @@ def _score_statement_tone(text: str) -> tuple[int, int]:
     return hawk, dove
 
 
+class _HtmlTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip = False
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in {"script", "style"}:
+            self._skip = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"script", "style"}:
+            self._skip = False
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip and data.strip():
+            self._parts.append(data.strip())
+
+    def text(self) -> str:
+        return " ".join(self._parts)
+
+
+def _extract_html_body_text(raw_html: str) -> str:
+    ext = _HtmlTextExtractor()
+    ext.feed(raw_html)
+    return ext.text()
+
+
 def fetch_fomc_statements(
     *,
     local_path: Path | None = None,
     html_text: str | None = None,
+    statement_bodies: Mapping[str, str] | None = None,
     enabled: bool = False,
 ) -> list[dict[str, Any]]:
-    """Parse FOMC statement dates and text for event studies (offline HTML/JSON by default)."""
+    """Parse FOMC statement dates and score actual statement bodies (offline HTML/JSON by default)."""
     if local_path is not None and local_path.exists():
         if local_path.suffix.lower() == ".json":
             raw = json.loads(local_path.read_text(encoding="utf-8"))
             out: list[dict[str, Any]] = []
             for item in raw:
-                txt = str(item.get("text", ""))
-                hawk, dove = _score_statement_tone(txt)
+                txt = str(item.get("text", "")).strip()
+                has_body = bool(txt)
+                hawk, dove = _score_statement_tone(txt) if has_body else (None, None)
                 out.append(
                     {
                         "date": _parse_date(str(item["date"])).isoformat(),
                         "title": str(item.get("title", "FOMC Statement")),
                         "url": str(item.get("url", "")),
-                        "text": txt,
-                        "word_count": len(txt.split()),
+                        "text": txt or None,
+                        "body_fetched": has_body,
+                        "word_count": len(txt.split()) if has_body else 0,
                         "hawkish_score": hawk,
                         "dovish_score": dove,
                     }
@@ -306,6 +337,7 @@ def fetch_fomc_statements(
     parser.feed(html_text)
     date_re = re.compile(r"(20\d{2})(\d{2})(\d{2})")
     seen: set[str] = set()
+    bodies_map = dict(statement_bodies or {})
     statements: list[dict[str, Any]] = []
     for href, label in parser.links:
         if "monetary" not in href.lower() and "statement" not in label.lower():
@@ -317,15 +349,25 @@ def fetch_fomc_statements(
         if iso in seen:
             continue
         seen.add(iso)
-        full_url = urllib.parse.urljoin('https://www.federalreserve.gov', href)
-        hawk, dove = _score_statement_tone(label)
+        full_url = urllib.parse.urljoin("https://www.federalreserve.gov", href)
+        body_text: str | None = None
+        if iso in bodies_map:
+            body_text = _extract_html_body_text(bodies_map[iso]) if "<" in bodies_map[iso] else bodies_map[iso].strip()
+        elif full_url in bodies_map:
+            body_text = _extract_html_body_text(bodies_map[full_url]) if "<" in bodies_map[full_url] else bodies_map[full_url].strip()
+        elif enabled:
+            body_text = _extract_html_body_text(_http_get_text(full_url))
+
+        has_body = bool(body_text)
+        hawk, dove = _score_statement_tone(body_text) if body_text else (None, None)
         statements.append(
             {
                 "date": iso,
                 "title": label or "FOMC Statement",
                 "url": full_url,
-                "text": label,
-                "word_count": len(label.split()),
+                "text": body_text,
+                "body_fetched": has_body,
+                "word_count": len(body_text.split()) if body_text else 0,
                 "hawkish_score": hawk,
                 "dovish_score": dove,
             }

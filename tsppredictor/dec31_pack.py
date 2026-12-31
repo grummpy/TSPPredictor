@@ -212,23 +212,27 @@ def link_evidence_sentences(
     series_pattern = re.compile(
         r"\b(" + "|".join(sorted(SERIES_SOURCES.keys(), key=len, reverse=True)) + r")\b"
     )
-    file_cache: dict[str, set[str]] = {}
+    file_cache: dict[str, tuple[set[str], set[str]]] = {}
 
-    def _dates_in_file(rel_path: str) -> set[str]:
+    def _dates_in_file(rel_path: str) -> tuple[set[str], set[str]]:
         if rel_path in file_cache:
             return file_cache[rel_path]
         p = root / rel_path
-        found: set[str] = set()
+        daily_dates: set[str] = set()
+        month_dates: set[str] = set()
         if p.exists():
             with p.open("r", encoding="utf-8", newline="") as fh:
                 reader = csv.reader(fh)
                 _ = next(reader, None)
                 for row in reader:
                     if row and row[0].strip():
-                        found.add(row[0].strip()[:10])
-                        found.add(row[0].strip()[:7])
-        file_cache[rel_path] = found
-        return found
+                        raw_d = row[0].strip()
+                        if len(raw_d) >= 10:
+                            daily_dates.add(raw_d[:10])
+                        if len(raw_d) >= 7:
+                            month_dates.add(raw_d[:7])
+        file_cache[rel_path] = (daily_dates, month_dates)
+        return daily_dates, month_dates
 
     results: list[dict[str, Any]] = []
     for item in sentences:
@@ -253,8 +257,11 @@ def link_evidence_sentences(
         verified = False
         source_link = ""
         if rel_file and obs_date:
-            dates_set = _dates_in_file(rel_file)
-            verified = obs_date in dates_set or obs_date[:7] in dates_set
+            daily_set, month_set = _dates_in_file(rel_file)
+            if len(obs_date) == 7:
+                verified = obs_date in month_set
+            else:
+                verified = obs_date in daily_set
             source_link = f"data/snapshot/{rel_file}#date={obs_date}&series={series}"
         results.append(
             {
@@ -1331,11 +1338,20 @@ def fold_leak_report(
         else:
             tr_d = _parse_date(f["train_end"])  # type: ignore[arg-type]
             te_d = _parse_date(f["test_start"])  # type: ignore[arg-type]
-            gap = (te_d - tr_d).days
             if tr_d >= te_d:
+                gap = 0
                 issues.append(f"train_end ({tr_d}) >= test_start ({te_d})")
-            elif gap < purge:
-                issues.append(f"calendar gap {gap}d < required {purge}d")
+            else:
+                # Count exact TSP trading sessions strictly after tr_d up to and including te_d
+                tsp_cal = _default_calendar()
+                sessions = 0
+                cursor = tsp_cal.next_business_day(tr_d)
+                while cursor <= te_d:
+                    sessions += 1
+                    cursor = tsp_cal.next_business_day(cursor)
+                gap = sessions
+                if gap < purge:
+                    issues.append(f"session purge gap {gap} < required {purge}")
             train_end_str = tr_d.isoformat()
             test_start_str = te_d.isoformat()
 

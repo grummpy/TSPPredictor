@@ -107,6 +107,10 @@ def test_item01_evidence_sentence_source_links():
     assert linked[1]["series"] == "CPIAUCSL"
     assert linked[1]["source_file"] == "macro/primary/bls_cpi_unemployment_monthly.csv"
     assert linked[2]["verified"] is False
+
+    # Regression: daily date on a weekend/missing session in an existing month must NOT verify via month fallback
+    miss_day = link_evidence_sentences([{"text": "Saturday check", "series": "C", "date": "2026-10-03"}])
+    assert miss_day[0]["verified"] is False
     html_out = render_linked_evidence_html(linked)
     assert "<a href=" in html_out and "verified" in html_out
 
@@ -373,6 +377,23 @@ def test_item17_fold_leak_report_passes_and_catches_leaks(tmp_path: Path):
     assert leaky["passed"] is False
     assert leaky["failed_folds"] == 2
 
+    # Regression: 21 calendar days (2026-09-01 -> 2026-09-22) has fewer than 21 trading sessions -> MUST FAIL
+    short_sessions = fold_leak_report(
+        "wf-short-sessions",
+        folds=[{"fold": 1, "train_end": "2026-09-01", "test_start": "2026-09-22"}],
+        purge=21,
+    )
+    assert short_sessions["passed"] is False
+    assert "session purge gap" in short_sessions["folds"][0]["issues"][0]
+
+    # Sufficient trading sessions (>= 21 TSP sessions) -> PASS
+    ok_sessions = fold_leak_report(
+        "wf-ok-sessions",
+        folds=[{"fold": 1, "train_end": "2026-08-03", "test_start": "2026-09-10"}],
+        purge=21,
+    )
+    assert ok_sessions["passed"] is True
+
 
 def test_item18_month_end_reason_summary():
     entries = [
@@ -609,15 +630,27 @@ def test_item33_nasdaq_data_link_adapter(monkeypatch):
 def test_item34_fomc_statement_fetcher():
     sample_html = (
         "<html><body>"
-        "<a href='/newsevents/pressreleases/monetary20260729a.htm'>FOMC Statement: inflation elevated, restrictive stance</a>"
-        "<a href='/newsevents/pressreleases/monetary20260916a.htm'>FOMC Statement: rate cut to support slowing labor</a>"
+        "<a href='/newsevents/pressreleases/monetary20260729a.htm'>Statement</a>"
+        "<a href='/newsevents/pressreleases/monetary20260916a.htm'>Statement</a>"
         "</body></html>"
     )
-    stmts = fetch_fomc_statements(html_text=sample_html)
-    assert len(stmts) == 2
-    assert stmts[0]["date"] == "2026-07-29"
+    # Regression: without fetched statement bodies, calendar links expose metadata with unavailable text/scores
+    meta_only = fetch_fomc_statements(html_text=sample_html, enabled=False)
+    assert len(meta_only) == 2
+    assert meta_only[0]["body_fetched"] is False
+    assert meta_only[0]["text"] is None
+    assert meta_only[0]["hawkish_score"] is None
+
+    # With statement bodies supplied offline, scores reflect the actual statement body text
+    stmts = fetch_fomc_statements(
+        html_text=sample_html,
+        statement_bodies={
+            "2026-07-29": "<p>Inflation remains elevated and policy stays restrictive after tightening.</p>",
+            "2026-09-16": "<p>The Committee decided to cut rates to support slowing labor markets.</p>",
+        },
+    )
+    assert stmts[0]["body_fetched"] is True
     assert stmts[0]["hawkish_score"] > stmts[0]["dovish_score"]
-    assert stmts[1]["date"] == "2026-09-16"
     assert stmts[1]["dovish_score"] > stmts[1]["hawkish_score"]
 
 
