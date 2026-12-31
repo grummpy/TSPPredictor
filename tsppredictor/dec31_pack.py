@@ -2140,6 +2140,8 @@ def run_seed_sweep(
     ).dropna()
     # Route every seed's after-close targets through the executable TSP simulator
     # (posting lag=1 session and 5 CFR 1601.32 2-unrestricted-IFT monthly limit).
+    if len(feats) < 2:
+        raise ValueError("Seed sweep needs at least two post-warmup feature rows to evaluate returns.")
     sub_prices = df.loc[feats.index, list(FUNDS)].copy()
     x_mat = feats.to_numpy(dtype=float)
     fund_idx = FUNDS.index(f)

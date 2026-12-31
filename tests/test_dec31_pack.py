@@ -578,6 +578,13 @@ def test_item29_seed_sweep_runner(tmp_path: Path, real_prices):
     # Regression: every evaluated seed variant is recorded in the trial registry
     assert count_trials("sweep-reg-test", registry_path=reg) == 8
 
+    # Regression: too little history raises before running or recording any seed
+    short_reg = tmp_path / "short_runs.jsonl"
+    for n_rows in (50, 63, 64):
+        with pytest.raises(ValueError, match="post-warmup"):
+            run_seed_sweep("C", seeds=3, prices=real_prices.head(n_rows), study_id="short-sweep", registry_path=short_reg)
+    assert count_trials("short-sweep", registry_path=short_reg) == 0
+
 
 def test_item30_model_card_generator(tmp_path: Path, real_prices):
     reg = tmp_path / "runs.jsonl"
@@ -627,6 +634,17 @@ def test_item31_alfred_vintage_reader_point_in_time():
     df_oct = read_alfred_vintage("CPIAUCSL", "2026-10-01", observations=obs)
     assert len(df_oct) == 2
     assert df_oct.loc[df_oct["date"] == "2026-06-01", "value"].iloc[0] == pytest.approx(310.8)
+
+    # Regression: rows without realtime_start/first_published are not treated as known on their observation date
+    no_vintage = read_alfred_vintage("CPIAUCSL", "2026-06-02", observations=[{"date": "2026-06-01", "value": "310.1"}])
+    assert no_vintage.empty
+    mixed = read_alfred_vintage(
+        "CPIAUCSL",
+        "2026-08-01",
+        observations=[{"date": "2026-05-01", "value": "309.0"}, *obs],
+    )
+    assert "2026-05-01" not in set(mixed["date"])
+    assert len(mixed) == 1
 
 
 def test_item32_stooq_csv_reader():

@@ -107,7 +107,11 @@ def read_alfred_vintage(
         try:
             val = float(val_raw)  # type: ignore[arg-type]
             obs_d = _parse_date(str(item["date"]))
-            rt_start = _parse_date(str(item.get("realtime_start", item.get("first_published", item["date"]))))
+            vintage_raw = item.get("realtime_start", item.get("first_published"))
+            if vintage_raw in (None, "", "."):
+                # No publication/vintage timestamp: availability is unknown, so never treat it as point-in-time.
+                continue
+            rt_start = _parse_date(str(vintage_raw))
         except (KeyError, ValueError, TypeError):
             continue
         if rt_start > as_of_d or obs_d > as_of_d:
