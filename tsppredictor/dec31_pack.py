@@ -212,26 +212,37 @@ def link_evidence_sentences(
     series_pattern = re.compile(
         r"\b(" + "|".join(sorted(SERIES_SOURCES.keys(), key=len, reverse=True)) + r")\b"
     )
-    file_cache: dict[str, tuple[set[str], set[str]]] = {}
+    file_cache: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
 
-    def _dates_in_file(rel_path: str) -> tuple[set[str], set[str]]:
-        if rel_path in file_cache:
-            return file_cache[rel_path]
+    def _dates_in_file(rel_path: str, column: str) -> tuple[set[str], set[str]]:
+        cache_key = (rel_path, column)
+        if cache_key in file_cache:
+            return file_cache[cache_key]
         p = root / rel_path
         daily_dates: set[str] = set()
         month_dates: set[str] = set()
         if p.exists():
             with p.open("r", encoding="utf-8", newline="") as fh:
                 reader = csv.reader(fh)
-                _ = next(reader, None)
+                header = next(reader, None) or []
+                col_idx = next((i for i, name in enumerate(header) if name.strip() == column), None)
                 for row in reader:
-                    if row and row[0].strip():
-                        raw_d = row[0].strip()
-                        if len(raw_d) >= 10:
-                            daily_dates.add(raw_d[:10])
-                        if len(raw_d) >= 7:
-                            month_dates.add(raw_d[:7])
-        file_cache[rel_path] = (daily_dates, month_dates)
+                    if not row or not row[0].strip() or col_idx is None or col_idx >= len(row):
+                        continue
+                    raw_val = row[col_idx].strip()
+                    if not raw_val:
+                        continue
+                    try:
+                        if not math.isfinite(float(raw_val)):
+                            continue
+                    except ValueError:
+                        continue
+                    raw_d = row[0].strip()
+                    if len(raw_d) >= 10:
+                        daily_dates.add(raw_d[:10])
+                    if len(raw_d) >= 7:
+                        month_dates.add(raw_d[:7])
+        file_cache[cache_key] = (daily_dates, month_dates)
         return daily_dates, month_dates
 
     results: list[dict[str, Any]] = []
@@ -257,7 +268,7 @@ def link_evidence_sentences(
         verified = False
         source_link = ""
         if rel_file and obs_date:
-            daily_set, month_set = _dates_in_file(rel_file)
+            daily_set, month_set = _dates_in_file(rel_file, col_name)
             if len(obs_date) == 7:
                 verified = obs_date in month_set
             else:
@@ -679,9 +690,16 @@ def _derive_offline_macro_scores() -> dict[str, float]:
         effr = float(h15_effr["effr"].iloc[-1])
         scores["effr_level"] = max(-1.0, min(1.0, (3.0 - effr) / 3.0))
     bls = snap.bls.dropna(subset=["cpi_u_sa"])
-    if len(bls) >= 13:
-        cpi_yoy = (float(bls["cpi_u_sa"].iloc[-1]) / float(bls["cpi_u_sa"].iloc[-13]) - 1.0) * 100.0
-        scores["cpi_yoy_inflation"] = max(-1.0, min(1.0, (2.5 - cpi_yoy) / 3.0))
+    if not bls.empty:
+        by_month = {str(m).strip()[:7]: float(v) for m, v in zip(bls["month"], bls["cpi_u_sa"])}
+        latest_month = max(by_month)
+        ly, lm = int(latest_month[:4]), int(latest_month[5:7])
+        prior_month = f"{ly - 1:04d}-{lm:02d}"
+        prior_val = by_month.get(prior_month)
+        # Compare with the same calendar month one year earlier; unavailable if that month is missing.
+        if prior_val is not None and prior_val > 0:
+            cpi_yoy = (by_month[latest_month] / prior_val - 1.0) * 100.0
+            scores["cpi_yoy_inflation"] = max(-1.0, min(1.0, (2.5 - cpi_yoy) / 3.0))
     bls_u = snap.bls.dropna(subset=["unemployment_rate_sa"])
     if not bls_u.empty:
         unrate = float(bls_u["unemployment_rate_sa"].iloc[-1])

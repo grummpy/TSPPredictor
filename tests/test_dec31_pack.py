@@ -111,6 +111,12 @@ def test_item01_evidence_sentence_source_links():
     # Regression: daily date on a weekend/missing session in an existing month must NOT verify via month fallback
     miss_day = link_evidence_sentences([{"text": "Saturday check", "series": "C", "date": "2026-10-03"}])
     assert miss_day[0]["verified"] is False
+
+    # Regression: a row whose selected series value is blank is not a verified observation
+    blank_cpi = link_evidence_sentences([{"text": "CPI gap", "series": "CPIAUCSL", "date": "2025-10"}])
+    assert blank_cpi[0]["verified"] is False
+    ok_cpi = link_evidence_sentences([{"text": "CPI ok", "series": "CPIAUCSL", "date": "2025-08"}])
+    assert ok_cpi[0]["verified"] is True
     html_out = render_linked_evidence_html(linked)
     assert "<a href=" in html_out and "verified" in html_out
 
@@ -801,3 +807,30 @@ def test_dec31_cli_commands(tmp_path: Path):
     r3 = runner.invoke(app, ["dec31", "hud-card", "--out", str(hud_out)])
     assert r3.exit_code == 0, r3.stdout
     assert hud_out.exists()
+
+
+def test_item07_cpi_yoy_uses_calendar_month_and_skips_missing_prior():
+    from tsppredictor import dec31_pack as d31
+
+    scores = d31._derive_offline_macro_scores()
+    expected = (334.131 / 323.291 - 1.0) * 100.0
+    assert scores["cpi_yoy_inflation"] == pytest.approx(max(-1.0, min(1.0, (2.5 - expected) / 3.0)), abs=1e-9)
+
+    snap = load_snapshot()
+    bls = snap.bls.copy()
+    bls.loc[bls["month"].astype(str).str[:7] == "2025-08", "cpi_u_sa"] = float("nan")
+
+    class _Snap:
+        pass
+
+    fake = _Snap()
+    fake.h15 = snap.h15
+    fake.bls = bls
+    fake.gpr_daily = snap.gpr_daily
+    orig = d31.load_snapshot
+    d31.load_snapshot = lambda: fake
+    try:
+        missing = d31._derive_offline_macro_scores()
+    finally:
+        d31.load_snapshot = orig
+    assert "cpi_yoy_inflation" not in missing
