@@ -1722,7 +1722,12 @@ def grade_paper_ifts(
         horizon = int(e.get("horizon_days", 21))
         pos = df.index.searchsorted(req, side="left")
         out = dict(e)
-        if pos >= len(df) or pos + horizon >= len(df):
+        if len(df.index) == 0 or req < df.index[0]:
+            out["status"] = "ungraded_before_history"
+            out["excess_return"] = None
+            out["won"] = None
+            pending += 1
+        elif pos >= len(df) or pos + horizon >= len(df):
             out["status"] = "pending"
             out["excess_return"] = None
             out["won"] = None

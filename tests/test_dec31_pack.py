@@ -941,3 +941,14 @@ def test_front_loading_detected_when_later_contributions_are_zero():
     res = check_agency_match(periods, annual_elective_limit=23_500.0)
     assert res["front_loading_penalty_detected"] is True
     assert res["total_match_missed"] > 0
+
+
+def test_paper_trade_before_price_history_is_ungraded(tmp_path: Path, real_prices):
+    diary = tmp_path / "paper_ift.jsonl"
+    log_paper_ift(diary, request_date="2020-03-02", from_fund="G", to_fund="C", rationale="Older diary entry", horizon_days=21)
+    prices = real_prices.loc["2026-01-01":]
+    assert len(prices) > 30
+    res = grade_paper_ifts(diary, prices=prices, as_of=date(2026, 10, 5))
+    assert res["graded"][0]["status"] == "ungraded_before_history"
+    assert res["matured_count"] == 0
+    assert res["hit_rate"] is None
