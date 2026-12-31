@@ -384,7 +384,31 @@ def test_item17_fold_leak_report_passes_and_catches_leaks(tmp_path: Path):
         purge=21,
     )
     assert short_sessions["passed"] is False
-    assert "session purge gap" in short_sessions["folds"][0]["issues"][0]
+    assert "session purge+embargo gap" in short_sessions["folds"][0]["issues"][0]
+
+    # Regression: a nonzero embargo is enforced on top of the purge (index and date folds)
+    emb_idx = fold_leak_report(
+        "wf-embargo-idx",
+        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 121}],
+        purge=21,
+        embargo=1000,
+    )
+    assert emb_idx["passed"] is False
+    assert "purge+embargo gap" in emb_idx["folds"][0]["issues"][0]
+    emb_date = fold_leak_report(
+        "wf-embargo-date",
+        folds=[{"fold": 1, "train_end": "2026-08-03", "test_start": "2026-09-10"}],
+        purge=21,
+        embargo=10,
+    )
+    assert emb_date["passed"] is False
+    ok_emb = fold_leak_report(
+        "wf-embargo-ok",
+        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 126}],
+        purge=21,
+        embargo=5,
+    )
+    assert ok_emb["passed"] is True
 
     # Sufficient trading sessions (>= 21 TSP sessions) -> PASS
     ok_sessions = fold_leak_report(
@@ -438,6 +462,10 @@ def test_item20_calibration_curve(real_prices):
     assert cal["evaluated_days"] - cal_shorter["evaluated_days"] == 10
     # And total evaluated days must never exceed (valid signal rows - min_train - horizon - horizon_tail)
     assert cal["evaluated_days"] <= len(sub) - 21 - 60 - 21
+
+    # Regression: short histories that cannot yield any purged prediction must raise, not return NaN metrics
+    with pytest.raises(ValueError, match="Not enough history"):
+        calibration_curve("C", bins=5, prices=real_prices.tail(110), horizon=21)
 
 
 # ===========================================================================

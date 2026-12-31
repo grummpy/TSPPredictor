@@ -1331,8 +1331,8 @@ def fold_leak_report(
             gap = te_start - tr_end
             if tr_end >= te_start:
                 issues.append(f"train_end_idx ({tr_end}) >= test_start_idx ({te_start})")
-            elif gap < purge:
-                issues.append(f"purge gap {gap} < required {purge}")
+            elif gap < purge + embargo:
+                issues.append(f"purge+embargo gap {gap} < required {purge + embargo} (purge {purge} + embargo {embargo})")
             train_end_str = str(f.get("train_end", tr_end))
             test_start_str = str(f.get("test_start", te_start))
         else:
@@ -1350,8 +1350,10 @@ def fold_leak_report(
                     sessions += 1
                     cursor = tsp_cal.next_business_day(cursor)
                 gap = sessions
-                if gap < purge:
-                    issues.append(f"session purge gap {gap} < required {purge}")
+                if gap < purge + embargo:
+                    issues.append(
+                        f"session purge+embargo gap {gap} < required {purge + embargo} (purge {purge} + embargo {embargo})"
+                    )
             train_end_str = tr_d.isoformat()
             test_start_str = te_d.isoformat()
 
@@ -1495,13 +1497,13 @@ def calibration_curve(
     realized = pd.Series(np.where(both_valid, (fwd_fund > fwd_g).astype(float), np.nan), index=df.index)
 
     aligned = pd.DataFrame({"signal": sig, "hit": realized}).dropna()
-    if len(aligned) < horizon + 40:
+    min_train = max(60, horizon * 2)
+    if len(aligned) < min_train + horizon + 1:
         raise ValueError("Not enough history to compute a purged calibration curve.")
 
     s_vals = aligned["signal"].to_numpy(dtype=float)
     y_vals = aligned["hit"].to_numpy(dtype=float)
     preds = np.full(len(aligned), np.nan, dtype=float)
-    min_train = max(60, horizon * 2)
 
     for i in range(min_train + horizon, len(aligned)):
         tr_end = i - horizon
@@ -1516,6 +1518,8 @@ def calibration_curve(
         preds[i] = 1.0 / (1.0 + math.exp(-(logit_base + 0.5 * z)))
 
     valid = np.isfinite(preds)
+    if not valid.any():
+        raise ValueError("Not enough history to produce any purged calibration prediction.")
     p = preds[valid]
     y = y_vals[valid]
 
