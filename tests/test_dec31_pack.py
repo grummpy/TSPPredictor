@@ -952,3 +952,22 @@ def test_paper_trade_before_price_history_is_ungraded(tmp_path: Path, real_price
     assert res["graded"][0]["status"] == "ungraded_before_history"
     assert res["matured_count"] == 0
     assert res["hit_rate"] is None
+
+
+def test_compare_identical_funds_does_not_crash(real_prices):
+    comp = compare_fund_signals("C", "C", 63, prices=real_prices)
+    assert comp["fund_a"] == "C" and comp["fund_b"] == "C"
+    assert comp["overlap_days"] == 63
+    assert comp["signal_correlation"] == 1.0
+    assert comp["return_correlation"] == 1.0
+    assert comp["disagreement_days"] == 0
+    assert comp["agreement_rate"] == 1.0
+
+
+def test_seed_sweep_sharpe_is_excess_over_g(tmp_path: Path, real_prices):
+    reg = tmp_path / "g_sweep.jsonl"
+    res = run_seed_sweep("G", seeds=4, prices=real_prices.tail(400), study_id="g-sweep", registry_path=reg)
+    assert res["seed_count"] == 4
+    for row in res["per_seed"]:
+        assert row["sharpe"] == 0.0
+    assert res["sharpe_summary"]["max"] == 0.0

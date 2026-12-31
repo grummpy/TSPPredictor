@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from tsppredictor import NOT_ADVICE
+from tsppredictor.backtest.metrics import sharpe_vs
 from tsppredictor.backtest.walkforward import one_hot, portfolio_returns, simulate_targets
 from tsppredictor.calendar import ET, TSPCalendar
 from tsppredictor.data.snapshot import load_snapshot
@@ -1491,8 +1492,9 @@ def compare_fund_signals(
         raise ValueError("window must be at least 5 trading days.")
 
     df = _clean_prices(prices)
-    sig = _causal_signal_frame(df, window=window)[[fa, fb]].dropna().tail(window)
-    rets = df[[fa, fb]].pct_change(fill_method=None).reindex(sig.index).dropna()
+    cols = [fa] if fa == fb else [fa, fb]
+    sig = _causal_signal_frame(df, window=window)[cols].dropna().tail(window)
+    rets = df[cols].pct_change(fill_method=None).reindex(sig.index).dropna()
     sig = sig.reindex(rets.index)
     if sig.empty:
         raise ValueError("Not enough overlapping observations to compare fund signals.")
@@ -2235,9 +2237,10 @@ def run_seed_sweep(
             initial=w_g,
             prices=sub_prices,
         )
-        strat = portfolio_returns(sub_prices, sim["weights"])[1:]
-        sd = float(np.std(strat))
-        sharpe = (float(np.mean(strat)) / sd * math.sqrt(252)) if sd > 0 else 0.0
+        strat = portfolio_returns(sub_prices, sim["weights"])
+        g_base = portfolio_returns(sub_prices, np.tile(w_g, (len(sub_prices), 1)))
+        # Sharpe versus the G baseline, matching backtest/metrics.py::sharpe_vs.
+        sharpe = sharpe_vs(strat, g_base)
         held_fund = sim["weights"][1:, fund_idx] > 0.5
         hit = float(np.mean((sub_rets_f > sub_rets_g) == held_fund))
         seed_rec = {
