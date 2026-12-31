@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from tsppredictor import NOT_ADVICE
+from tsppredictor.backtest.walkforward import one_hot, portfolio_returns, simulate_targets
 from tsppredictor.calendar import ET, TSPCalendar
 from tsppredictor.data.snapshot import load_snapshot
 from tsppredictor.paths import cache_dir, snapshot_dir
@@ -751,12 +752,13 @@ def export_fold_leak_report(
     folds: Sequence[Mapping[str, object]] | None = None,
     purge: int = 21,
     embargo: int = 5,
+    registry_path: Path | None = None,
     fmt: str = "both",
 ) -> dict[str, Any]:
     """Run fold leakage checks and export results as dated JSON and/or Markdown files."""
     if fmt not in {"json", "md", "both"}:
         raise ValueError(f"Unsupported format {fmt!r}; expected 'json', 'md', or 'both'.")
-    report = fold_leak_report(study_id, folds=folds, purge=purge, embargo=embargo)
+    report = fold_leak_report(study_id, folds=folds, purge=purge, embargo=embargo, registry_path=registry_path)
     slug = _sanitize_slug(study_id)
     stamp = (as_of or date.today()).isoformat()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -771,7 +773,7 @@ def export_fold_leak_report(
         lines = [
             f"# Fold Leakage Report: {study_id} ({stamp})",
             "",
-            f"- **Overall status**: {'PASS' if report['passed'] else 'FAIL'}",
+            f"- **Overall status**: {str(report.get('status', 'FAIL')).upper()}",
             f"- **Folds checked**: {report['fold_count']} (failed: {report['failed_folds']})",
             f"- **Required purge**: {report['purge']} | **Embargo**: {report['embargo']}",
             "",
@@ -1213,17 +1215,20 @@ def record_trial(
     *,
     variant: str = "default",
     metrics: Mapping[str, object] | None = None,
+    folds: Sequence[Mapping[str, object]] | None = None,
     registry_path: Path | None = None,
 ) -> dict[str, Any]:
     """Append one trial record for study_id to the local JSONL trial registry."""
     path = registry_path or (cache_dir() / "runs.jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
-    rec = {
+    rec: dict[str, Any] = {
         "study_id": str(study_id).strip(),
         "variant": str(variant).strip(),
         "recorded_at": datetime.now(ET).isoformat(),
         "metrics": dict(metrics or {}),
     }
+    if folds is not None:
+        rec["folds"] = [dict(f) for f in folds]
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec) + "\n")
     return rec
@@ -1253,42 +1258,60 @@ def count_trials(study_id: str, *, registry_path: Path | None = None) -> int:
 
 
 # Item 17: fold_leak_report(study_id)
+def _load_recorded_study_folds(study_id: str, *, registry_path: Path | None = None) -> list[dict[str, Any]] | None:
+    target = str(study_id).strip()
+    path = registry_path or (cache_dir() / "runs.jsonl")
+    if not path.exists():
+        return None
+    latest: list[dict[str, Any]] | None = None
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if str(obj.get("study_id", obj.get("study", ""))).strip() == target and isinstance(obj.get("folds"), list):
+                latest = list(obj["folds"])
+    return latest
+
+
 def fold_leak_report(
     study_id: str,
     *,
     folds: Sequence[Mapping[str, object]] | None = None,
     purge: int = 21,
     embargo: int = 5,
-    prices: pd.DataFrame | None = None,
+    registry_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify per-fold walk-forward separation, purge gap, and absence of future feature leakage."""
+    """Verify per-fold walk-forward separation, purge gap, and absence of future feature leakage.
+
+    Never synthesizes passing folds: if folds are omitted and no fold metadata is recorded for
+    study_id in the trial registry, reports status='unverified' and passed=False.
+    """
     if purge < 0 or embargo < 0:
         raise ValueError("purge and embargo must be non-negative.")
 
     if folds is None:
-        df = _clean_prices(prices)
-        n = len(df)
-        step = max(252, n // 6)
-        generated: list[dict[str, Any]] = []
-        fold_num = 1
-        train_end_idx = max(504, step)
-        while train_end_idx + purge + 63 < n:
-            test_start_idx = train_end_idx + purge
-            test_end_idx = min(n - 1, test_start_idx + 251)
-            generated.append(
-                {
-                    "fold": fold_num,
-                    "train_start_idx": 0,
-                    "train_end_idx": train_end_idx,
-                    "test_start_idx": test_start_idx,
-                    "test_end_idx": test_end_idx,
-                    "train_end": df.index[train_end_idx].date().isoformat(),
-                    "test_start": df.index[test_start_idx].date().isoformat(),
-                }
-            )
-            fold_num += 1
-            train_end_idx = test_end_idx + embargo
-        folds = generated
+        recorded = _load_recorded_study_folds(study_id, registry_path=registry_path)
+        if not recorded:
+            return {
+                "study_id": study_id,
+                "status": "unverified",
+                "purge": purge,
+                "embargo": embargo,
+                "fold_count": 0,
+                "failed_folds": 0,
+                "passed": False,
+                "reason": (
+                    f"No fold metadata recorded for study {study_id!r}; pass folds=... or "
+                    "record study folds in the trial registry to verify leakage."
+                ),
+                "folds": [],
+            }
+        folds = recorded
 
     checked: list[dict[str, Any]] = []
     failed = 0
@@ -1336,13 +1359,15 @@ def fold_leak_report(
             }
         )
 
+    passed = failed == 0 and len(checked) > 0
     return {
         "study_id": study_id,
+        "status": "pass" if passed else "fail",
         "purge": purge,
         "embargo": embargo,
         "fold_count": len(checked),
         "failed_folds": failed,
-        "passed": failed == 0 and len(checked) > 0,
+        "passed": passed,
         "folds": checked,
     }
 
@@ -1446,7 +1471,8 @@ def calibration_curve(
     sig = _causal_signal_frame(df, window=horizon)[f]
     fwd_fund = df[f].shift(-horizon) / df[f] - 1.0
     fwd_g = df["G"].shift(-horizon) / df["G"] - 1.0
-    realized = (fwd_fund > fwd_g).astype(float)
+    both_valid = fwd_fund.notna() & fwd_g.notna()
+    realized = pd.Series(np.where(both_valid, (fwd_fund > fwd_g).astype(float), np.nan), index=df.index)
 
     aligned = pd.DataFrame({"signal": sig, "hit": realized}).dropna()
     if len(aligned) < horizon + 40:
@@ -2070,7 +2096,6 @@ def run_seed_sweep(
 
     df = _clean_prices(prices)
     rets = df[f].pct_change(fill_method=None)
-    g_rets = df["G"].pct_change(fill_method=None)
     f_m10 = df[f].pct_change(max(5, window // 2), fill_method=None)
     f_m21 = df[f].pct_change(window, fill_method=None)
     f_m63 = df[f].pct_change(window * 3, fill_method=None)
@@ -2084,13 +2109,15 @@ def run_seed_sweep(
         ],
         axis=1,
     ).dropna()
-    # Strictly shift return by -1 so signal at t trades return from t -> t+1 (zero lookahead).
-    next_ret = rets.shift(-1).reindex(feats.index)
-    next_g = g_rets.shift(-1).reindex(feats.index)
-    valid = next_ret.notna() & next_g.notna()
-    x_mat = feats.loc[valid].to_numpy(dtype=float)
-    r_f = next_ret.loc[valid].to_numpy(dtype=float)
-    r_g = next_g.loc[valid].to_numpy(dtype=float)
+    # Route every seed's after-close targets through the executable TSP simulator
+    # (posting lag=1 session and 5 CFR 1601.32 2-unrestricted-IFT monthly limit).
+    sub_prices = df.loc[feats.index, list(FUNDS)].copy()
+    x_mat = feats.to_numpy(dtype=float)
+    fund_idx = FUNDS.index(f)
+    w_fund = one_hot(f)
+    w_g = one_hot("G")
+    sub_rets_f = sub_prices[f].pct_change(fill_method=None).to_numpy(dtype=float)[1:]
+    sub_rets_g = sub_prices["G"].pct_change(fill_method=None).to_numpy(dtype=float)[1:]
 
     base_w = np.array([0.25, 0.45, 0.30], dtype=float)
     per_seed: list[dict[str, Any]] = []
@@ -2099,17 +2126,29 @@ def run_seed_sweep(
         w = np.clip(base_w + rng.normal(0.0, 0.08, size=base_w.shape), 0.02, None)
         w = w / w.sum()
         sig = x_mat @ w
-        in_fund = sig > 0
-        strat = np.where(in_fund, r_f, r_g)
+        targets = np.where((sig > 0)[:, None], w_fund, w_g)
+        sim = simulate_targets(
+            sub_prices.index,
+            targets,
+            lag=1,
+            min_hold=0,
+            enforce_ift=True,
+            initial=w_g,
+            prices=sub_prices,
+        )
+        strat = portfolio_returns(sub_prices, sim["weights"])[1:]
         sd = float(np.std(strat))
         sharpe = (float(np.mean(strat)) / sd * math.sqrt(252)) if sd > 0 else 0.0
-        hit = float(np.mean((r_f > r_g) == in_fund))
+        held_fund = sim["weights"][1:, fund_idx] > 0.5
+        hit = float(np.mean((sub_rets_f > sub_rets_g) == held_fund))
         per_seed.append(
             {
                 "seed": s,
                 "sharpe": round(sharpe, 4),
                 "hit_rate": round(hit, 4),
-                "active_fraction": round(float(np.mean(in_fund)), 4),
+                "active_fraction": round(float(np.mean(held_fund)), 4),
+                "n_transfers": int(sim["n_transfers"]),
+                "max_monthly_unrestricted_used": max(sim["month_used"].values(), default=0),
             }
         )
 
@@ -2142,12 +2181,13 @@ def generate_model_card(
     *,
     prices: pd.DataFrame | None = None,
     registry_path: Path | None = None,
+    folds: Sequence[Mapping[str, object]] | None = None,
     limits: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Markdown model card documenting data, date period, trials, leak checks, and limits."""
     df = _clean_prices(prices)
     trials = count_trials(study_id, registry_path=registry_path)
-    leak = fold_leak_report(study_id, prices=df)
+    leak = fold_leak_report(study_id, folds=folds, registry_path=registry_path)
     start_d = df.index[0].date().isoformat()
     end_d = df.index[-1].date().isoformat()
 
@@ -2169,7 +2209,7 @@ def generate_model_card(
         "",
         "## Honest Trial Count & Leakage Verification",
         f"- **Variants tried**: {trials}",
-        f"- **Fold leakage gate**: {'PASS' if leak['passed'] else 'FAIL'} ({leak['fold_count']} folds, purge={leak['purge']}, embargo={leak['embargo']})",
+        f"- **Fold leakage gate**: {str(leak.get('status', 'unverified')).upper()} ({leak['fold_count']} folds, purge={leak['purge']}, embargo={leak['embargo']})",
         "",
         "## Limitations & Disclosures",
     ]
@@ -2190,6 +2230,7 @@ def generate_model_card(
         "sessions": len(df),
         "trials": trials,
         "leak_passed": leak["passed"],
+        "leak_status": leak.get("status", "unverified"),
         "limits": all_limits,
         "path": written_path,
         "markdown": md_text,

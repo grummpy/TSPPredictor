@@ -226,13 +226,23 @@ def test_item08_trial_count_in_every_report_footer(tmp_path: Path):
 
 
 def test_item09_fold_leakage_report_export(tmp_path: Path):
-    res = export_fold_leak_report("walkforward-v1", tmp_path, as_of=date(2026, 12, 31), fmt="both")
+    real_folds = [
+        {"fold": 1, "train_end_idx": 500, "test_start_idx": 530, "train_end": "2020-01-01", "test_start": "2020-02-15"},
+        {"fold": 2, "train_end_idx": 750, "test_start_idx": 780, "train_end": "2021-01-01", "test_start": "2021-02-15"},
+    ]
+    res = export_fold_leak_report("walkforward-v1", tmp_path, as_of=date(2026, 12, 31), folds=real_folds, fmt="both")
     assert res["report"]["passed"] is True
     jp = Path(res["files"]["json"])
     mp = Path(res["files"]["md"])
     assert jp.exists() and jp.name == "fold-leakage-walkforward-v1-2026-12-31.json"
     assert mp.exists() and mp.name == "fold-leakage-walkforward-v1-2026-12-31.md"
     assert "PASS" in mp.read_text(encoding="utf-8")
+
+    # Without recorded or supplied folds, must report UNVERIFIED instead of inventing passing folds
+    unv = export_fold_leak_report("unknown-study", tmp_path, as_of=date(2026, 12, 31), registry_path=tmp_path / "empty.jsonl", fmt="md")
+    assert unv["report"]["passed"] is False
+    assert unv["report"]["status"] == "unverified"
+    assert "UNVERIFIED" in Path(unv["files"]["md"]).read_text(encoding="utf-8")
 
 
 def test_item10_release_list_freshness_diff():
@@ -329,10 +339,28 @@ def test_item16_count_trials(tmp_path: Path):
     assert count_trials("other-study", registry_path=reg) == 1
 
 
-def test_item17_fold_leak_report_passes_and_catches_leaks(real_prices):
-    clean = fold_leak_report("wf-clean", prices=real_prices)
+def test_item17_fold_leak_report_passes_and_catches_leaks(tmp_path: Path):
+    reg = tmp_path / "runs.jsonl"
+    # Nonexistent study must NOT receive a synthetic PASS
+    missing = fold_leak_report("nonexistent-study", registry_path=reg)
+    assert missing["passed"] is False
+    assert missing["status"] == "unverified"
+    assert missing["fold_count"] == 0
+
+    # Recorded clean folds in registry are loaded and verified
+    record_trial(
+        "wf-clean",
+        variant="v1",
+        folds=[
+            {"fold": 1, "train_end_idx": 500, "test_start_idx": 530, "train_end": "2020-01-01", "test_start": "2020-02-15"},
+            {"fold": 2, "train_end_idx": 800, "test_start_idx": 830, "train_end": "2021-03-01", "test_start": "2021-04-15"},
+        ],
+        registry_path=reg,
+    )
+    clean = fold_leak_report("wf-clean", registry_path=reg)
     assert clean["passed"] is True
-    assert clean["fold_count"] >= 3
+    assert clean["status"] == "pass"
+    assert clean["fold_count"] == 2
 
     leaky = fold_leak_report(
         "wf-leaky",
@@ -368,13 +396,21 @@ def test_item19_compare_fund_signals(real_prices):
 
 
 def test_item20_calibration_curve(real_prices):
-    cal = calibration_curve("C", bins=5, prices=real_prices, horizon=21)
+    sub = real_prices.tail(300).copy()
+    cal = calibration_curve("C", bins=5, prices=sub, horizon=21)
     assert cal["fund"] == "C"
     assert cal["evaluated_days"] > 100
     assert 0.0 <= cal["brier_score"] <= 1.0
     assert 0.0 <= cal["ece"] <= 1.0
     assert len(cal["buckets"]) == 5
     assert sum(b["count"] for b in cal["buckets"]) == cal["evaluated_days"]
+
+    # Regression: final horizon rows have unresolved forward returns and MUST NOT be counted as 0.0 losses
+    # Compare against slicing off the last 10 days vs full: evaluated_days must drop by exactly 10
+    cal_shorter = calibration_curve("C", bins=5, prices=sub.iloc[:-10], horizon=21)
+    assert cal["evaluated_days"] - cal_shorter["evaluated_days"] == 10
+    # And total evaluated days must never exceed (valid signal rows - min_train - horizon - horizon_tail)
+    assert cal["evaluated_days"] <= len(sub) - 21 - 60 - 21
 
 
 # ===========================================================================
@@ -471,22 +507,37 @@ def test_item28_study_comparison_board():
 
 def test_item29_seed_sweep_runner(tmp_path: Path, real_prices):
     out = tmp_path / "sweep.json"
-    res = run_seed_sweep("C", seeds=8, prices=real_prices, output_path=out)
+    res = run_seed_sweep("C", seeds=8, prices=real_prices.tail(400), output_path=out)
     assert res["device"] == "cpu"
     assert res["seed_count"] == 8
     assert out.exists()
     assert res["sharpe_summary"]["min"] <= res["sharpe_summary"]["median"] <= res["sharpe_summary"]["max"]
+    # Regression: executable TSP simulator enforces <= 2 unrestricted IFTs per calendar month
+    for seed_row in res["per_seed"]:
+        assert seed_row["max_monthly_unrestricted_used"] <= 2
+        assert "n_transfers" in seed_row
 
 
 def test_item30_model_card_generator(tmp_path: Path, real_prices):
     reg = tmp_path / "runs.jsonl"
-    record_trial("tsp-core", variant="v1", registry_path=reg)
+    record_trial(
+        "tsp-core",
+        variant="v1",
+        folds=[{"fold": 1, "train_end_idx": 500, "test_start_idx": 530, "train_end": "2020-01-01", "test_start": "2020-02-15"}],
+        registry_path=reg,
+    )
     out = tmp_path / "MODEL_CARD_tsp-core.md"
     card = generate_model_card("tsp-core", output_path=out, prices=real_prices, registry_path=reg)
     assert out.exists()
     assert card["trials"] == 1
     assert card["leak_passed"] is True
+    assert card["leak_status"] == "pass"
     assert "## Honest Trial Count" in out.read_text(encoding="utf-8")
+
+    # Unrecorded study reports unverified rather than PASS
+    unv = generate_model_card("unrecorded-study", prices=real_prices, registry_path=reg)
+    assert unv["leak_passed"] is False
+    assert unv["leak_status"] == "unverified"
 
 
 # ===========================================================================
