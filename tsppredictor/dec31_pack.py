@@ -975,16 +975,6 @@ def explain_signal_change(
                 "explanation": f"{f} Fund 21-day excess return over G Fund shifted {d_vs_g * 100:+.2f} pp.",
             },
         ]
-        for k, v in macro_delta.items():
-            drivers.append(
-                {
-                    "driver": f"macro_{k}",
-                    "category": "rates",
-                    "delta": v,
-                    "direction": "up" if v >= 0 else "down",
-                    "explanation": f"Macro {k} changed by {v:+.4f} between {eff_a.date()} and {eff_b.date()}.",
-                }
-            )
         drivers.sort(key=lambda d: abs(float(d["delta"])), reverse=True)
         fund_explanations[f] = {
             "signal_a": round(sa, 4),
@@ -1000,6 +990,16 @@ def explain_signal_change(
         "effective_date_a": eff_a.date().isoformat(),
         "effective_date_b": eff_b.date().isoformat(),
         "funds": fund_explanations,
+        "macro_context": [
+            {
+                "series": k,
+                "delta": v,
+                "direction": "up" if v >= 0 else "down",
+                "used_by_signal": False,
+                "note": f"Macro {k} changed by {v:+.4f}; context only, not an input to this price-based signal.",
+            }
+            for k, v in macro_delta.items()
+        ],
         "not_advice": NOT_ADVICE,
     }
 

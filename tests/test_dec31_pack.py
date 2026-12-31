@@ -905,3 +905,19 @@ def test_operational_ift_window_respects_close_and_noon(real_prices, tmp_path: P
     assert morning["next_ift_window"]["date"] == "2026-10-02"
     afternoon = hud(prices=real_prices, as_of=datetime(2026, 10, 2, 13, 0, tzinfo=ET))
     assert afternoon["next_ift_window"]["date"] == "2026-10-05"
+
+
+def test_explain_signal_change_keeps_macro_as_context_only(real_prices):
+    flat = real_prices.copy()
+    macro = pd.DataFrame(
+        {
+            "date": flat.index,
+            "effr": [1.0 + (i / max(len(flat) - 1, 1)) for i in range(len(flat))],
+        }
+    )
+    res = explain_signal_change(flat.index[-30].date(), flat.index[-1].date(), prices=flat, macro=macro)
+    for info in res["funds"].values():
+        assert all(not str(d["driver"]).startswith("macro_") for d in info["drivers"])
+        assert not str(info["top_driver"]).startswith("macro_")
+    assert any(c["series"] == "effr" for c in res["macro_context"])
+    assert all(c["used_by_signal"] is False for c in res["macro_context"])
