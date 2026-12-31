@@ -405,8 +405,18 @@ def read_treasury_yield_curve_xml(
     if not text:
         if fallback_snapshot:
             h15 = load_snapshot().h15.copy()
-            cols = [c for c in ("date", "ust_3m", "ust_2y", "ust_10y", "spread_10y_2y", "spread_10y_3m") if c in h15.columns]
-            return h15[cols].dropna(subset=['date']).reset_index(drop=True)
+            fb = pd.DataFrame({"date": h15["date"]})
+            for src, dst in (
+                ("ust_3m", "bc_3month"),
+                ("ust_2y", "bc_2year"),
+                ("ust_10y", "bc_10year"),
+                ("spread_10y_2y", "slope_10y_2y"),
+                ("spread_10y_3m", "slope_10y_3m"),
+            ):
+                fb[dst] = pd.to_numeric(h15[src], errors="coerce") if src in h15.columns else float('nan')
+            fb["bc_30year"] = float('nan')  # H.15 snapshot has no 30-year yield
+            fb = fb[["date", "bc_3month", "bc_2year", "bc_10year", "bc_30year", "slope_10y_2y", "slope_10y_3m"]]
+            return fb.dropna(subset=["date"]).reset_index(drop=True)
         return pd.DataFrame(columns=["date", "bc_3month", "bc_2year", "bc_10year", "bc_30year", "slope_10y_2y", "slope_10y_3m"])
 
     root = ET.fromstring(text)

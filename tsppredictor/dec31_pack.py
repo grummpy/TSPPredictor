@@ -1470,8 +1470,9 @@ def compare_fund_signals(
         raise ValueError("window must be at least 5 trading days.")
 
     df = _clean_prices(prices)
-    sig = _causal_signal_frame(df, window=window)[[fa, fb]].dropna()
-    rets = df[[fa, fb]].pct_change(fill_method=None).dropna()
+    sig = _causal_signal_frame(df, window=window)[[fa, fb]].dropna().tail(window)
+    rets = df[[fa, fb]].pct_change(fill_method=None).reindex(sig.index).dropna()
+    sig = sig.reindex(rets.index)
     if sig.empty:
         raise ValueError("Not enough overlapping observations to compare fund signals.")
 

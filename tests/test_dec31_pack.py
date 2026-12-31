@@ -446,7 +446,7 @@ def test_item18_month_end_reason_summary():
 def test_item19_compare_fund_signals(real_prices):
     comp = compare_fund_signals("C", "S", 63, prices=real_prices)
     assert comp["fund_a"] == "C" and comp["fund_b"] == "S"
-    assert comp["overlap_days"] > 100
+    assert comp["overlap_days"] == 63  # trimmed to the requested trailing window
     assert -1.0 <= comp["signal_correlation"] <= 1.0
     assert 0 <= comp["disagreement_days"] <= comp["overlap_days"]
     assert 0.0 <= comp["agreement_rate"] <= 1.0
@@ -864,3 +864,21 @@ def test_paper_trade_missing_endpoint_price_is_ungraded(tmp_path: Path, real_pri
     assert res["graded"][0]["won"] is None
     assert res["matured_count"] == 0
     assert res["hit_rate"] is None
+
+
+def test_compare_fund_signals_limited_to_requested_window(real_prices):
+    comp = compare_fund_signals("C", "S", 63, prices=real_prices)
+    assert comp["overlap_days"] <= 63
+    assert comp["overlap_days"] >= 60
+    short = compare_fund_signals("C", "S", 21, prices=real_prices)
+    assert short["overlap_days"] <= 21
+    assert short["start_date"] > comp["start_date"]
+
+
+def test_treasury_fallback_matches_xml_schema():
+    fb = read_treasury_yield_curve_xml(fallback_snapshot=True)
+    assert list(fb.columns) == ["date", "bc_3month", "bc_2year", "bc_10year", "bc_30year", "slope_10y_2y", "slope_10y_3m"]
+    assert len(fb) > 100
+    assert fb["bc_10year"].notna().any()
+    empty = read_treasury_yield_curve_xml()
+    assert list(empty.columns) == list(fb.columns)
