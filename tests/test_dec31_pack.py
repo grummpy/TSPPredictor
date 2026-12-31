@@ -385,6 +385,12 @@ def test_item18_month_end_reason_summary():
     assert summary["counts"]["rates"] == 1
     assert summary["counts"]["momentum"] == 1
 
+    # Regression: paper-trade diary entries using request_date must be included
+    paper_entries = [{"request_date": "2026-09-21", "rationale": "Hot CPI inflation print"}]
+    paper_sum = month_end_reason_summary("2026-09", entries=paper_entries)
+    assert paper_sum["total_entries"] == 1
+    assert paper_sum["counts"]["macro"] == 1
+
 
 def test_item19_compare_fund_signals(real_prices):
     comp = compare_fund_signals("C", "S", 63, prices=real_prices)
@@ -487,9 +493,12 @@ def test_item26_agency_match_checker():
 
 def test_item27_weekly_signal_digest_local_file(tmp_path: Path, real_prices):
     out = tmp_path / "weekly-digest.md"
-    res = write_weekly_signal_digest(out, prices=real_prices)
+    res = write_weekly_signal_digest(out, as_of=date(2026, 12, 31), prices=real_prices)
     assert res["local_only"] is True
     assert out.exists()
+    # Regression: operational freshness and next IFT window must anchor to reference date (2026-12-31)
+    assert res["stale_count"] > 0
+    assert res["next_ift_date"] >= "2026-12-31"
     text = out.read_text(encoding="utf-8")
     assert "TSP Weekly Signal Digest" in text
     assert "Variants tried before this result" in text
@@ -507,7 +516,8 @@ def test_item28_study_comparison_board():
 
 def test_item29_seed_sweep_runner(tmp_path: Path, real_prices):
     out = tmp_path / "sweep.json"
-    res = run_seed_sweep("C", seeds=8, prices=real_prices.tail(400), output_path=out)
+    reg = tmp_path / "sweep_runs.jsonl"
+    res = run_seed_sweep("C", seeds=8, prices=real_prices.tail(400), output_path=out, study_id="sweep-reg-test", registry_path=reg)
     assert res["device"] == "cpu"
     assert res["seed_count"] == 8
     assert out.exists()
@@ -516,6 +526,8 @@ def test_item29_seed_sweep_runner(tmp_path: Path, real_prices):
     for seed_row in res["per_seed"]:
         assert seed_row["max_monthly_unrestricted_used"] <= 2
         assert "n_transfers" in seed_row
+    # Regression: every evaluated seed variant is recorded in the trial registry
+    assert count_trials("sweep-reg-test", registry_path=reg) == 8
 
 
 def test_item30_model_card_generator(tmp_path: Path, real_prices):
@@ -683,6 +695,12 @@ def test_item40_decker_hud_signal_card_feed(tmp_path: Path, real_prices):
     assert out.exists()
     loaded = json.loads(out.read_text(encoding="utf-8"))
     assert loaded["top_fund"] == card["top_fund"]
+
+    # Regression: HUD freshness and next_ift_window anchor to reference date when snapshot is older
+    later = build_decker_hud_signal_card(prices=real_prices, as_of=date(2026, 12, 31))
+    assert later["reference_date"] == "2026-12-31"
+    assert later["stale_series_count"] > 0
+    assert later["next_ift_window"]["date"] >= "2026-12-31"
 
 
 # ===========================================================================

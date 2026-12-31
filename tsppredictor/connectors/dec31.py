@@ -674,13 +674,15 @@ def build_decker_hud_signal_card(
     expl = explain_signal_change(prev_d, end_d, prices=df)
     scores = {f: expl['funds'][f]['signal_b'] for f in FUNDS}
     top_fund = max(scores.items(), key=lambda kv: kv[1])[0]
-    stale = list_stale_series(30, as_of=as_of or end_d)
-    ift = next_ift_window(end_d, cal=TSPCalendar(df.index))
+    ref_date = as_of or date.today()
+    stale = list_stale_series(30, as_of=ref_date)
+    ift = next_ift_window(ref_date, cal=TSPCalendar(df.index))
     trials = count_trials(study_id, registry_path=registry_path)
 
     card = {
         "schema": "decker-hud.tsp-signal-card.v1",
         "as_of": end_d.isoformat(),
+        "reference_date": ref_date.isoformat(),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "top_fund": top_fund,
         "fund_scores": scores,

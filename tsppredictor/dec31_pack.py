@@ -1397,7 +1397,11 @@ def month_end_reason_summary(
                         except json.JSONDecodeError:
                             continue
 
-    filtered = [e for e in source_entries if str(e.get("date", e.get("posting_date", ""))).startswith(ym)]
+    filtered = [
+        e
+        for e in source_entries
+        if str(e.get("date", e.get("posting_date", e.get("request_date", "")))).startswith(ym)
+    ]
     grouped = group_month_end_reasons(filtered)
     counts = {k: len(v) for k, v in grouped.items()}
     return {
@@ -1965,9 +1969,10 @@ def write_weekly_signal_digest(
     start_ts = df.index[-6]
     wk_rets = {f: round(float(df[f].iloc[-1] / df[f].iloc[-6] - 1.0) * 100.0, 2) for f in FUNDS}
     expl = explain_signal_change(start_ts.date(), end_ts.date(), prices=df)
-    stale = list_stale_series(30, as_of=as_of or end_ts.date())
-    ift_win = next_ift_window(end_ts.date(), cal=TSPCalendar(df.index))
-    foot = report_footer(study_id, registry_path=registry_path, as_of=as_of or end_ts.date())
+    ref_date = as_of or date.today()
+    stale = list_stale_series(30, as_of=ref_date)
+    ift_win = next_ift_window(ref_date, cal=TSPCalendar(df.index))
+    foot = report_footer(study_id, registry_path=registry_path, as_of=ref_date)
 
     lines = [
         f"# TSP Weekly Signal Digest - {end_ts.date().isoformat()}",
@@ -2006,6 +2011,8 @@ def write_weekly_signal_digest(
         "start_date": start_ts.date().isoformat(),
         "end_date": end_ts.date().isoformat(),
         "weekly_returns_pct": wk_rets,
+        "reference_date": ref_date.isoformat(),
+        "next_ift_date": ift_win["next_unrestricted_date"],
         "stale_count": len(stale),
         "trials": foot["trials"],
     }
@@ -2085,6 +2092,8 @@ def run_seed_sweep(
     output_path: Path | None = None,
     study_id: str = "seed-sweep",
     window: int = 21,
+    registry_path: Path | None = None,
+    record_trials: bool = True,
 ) -> dict[str, Any]:
     """Run a deterministic CPU-only multi-seed stability sweep for a fund."""
     f = fund.upper().strip()
@@ -2141,16 +2150,22 @@ def run_seed_sweep(
         sharpe = (float(np.mean(strat)) / sd * math.sqrt(252)) if sd > 0 else 0.0
         held_fund = sim["weights"][1:, fund_idx] > 0.5
         hit = float(np.mean((sub_rets_f > sub_rets_g) == held_fund))
-        per_seed.append(
-            {
-                "seed": s,
-                "sharpe": round(sharpe, 4),
-                "hit_rate": round(hit, 4),
-                "active_fraction": round(float(np.mean(held_fund)), 4),
-                "n_transfers": int(sim["n_transfers"]),
-                "max_monthly_unrestricted_used": max(sim["month_used"].values(), default=0),
-            }
-        )
+        seed_rec = {
+            "seed": s,
+            "sharpe": round(sharpe, 4),
+            "hit_rate": round(hit, 4),
+            "active_fraction": round(float(np.mean(held_fund)), 4),
+            "n_transfers": int(sim["n_transfers"]),
+            "max_monthly_unrestricted_used": max(sim["month_used"].values(), default=0),
+        }
+        per_seed.append(seed_rec)
+        if record_trials:
+            record_trial(
+                study_id,
+                variant=f"{f}-seed-{s}",
+                metrics=seed_rec,
+                registry_path=registry_path,
+            )
 
     sharpes = np.array([r["sharpe"] for r in per_seed], dtype=float)
     result = {
