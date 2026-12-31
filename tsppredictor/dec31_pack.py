@@ -1349,8 +1349,11 @@ def fold_leak_report(
             gap = te_start - tr_end
             if tr_end >= te_start:
                 issues.append(f"train_end_idx ({tr_end}) >= test_start_idx ({te_start})")
-            elif gap < purge + embargo:
-                issues.append(f"purge+embargo gap {gap} < required {purge + embargo} (purge {purge} + embargo {embargo})")
+            elif gap <= purge + embargo:
+                issues.append(
+                    f"purge+embargo gap {gap} <= required {purge + embargo} "
+                    f"(purge {purge} + embargo {embargo}; label ending on the test start overlaps it)"
+                )
             train_end_str = str(f.get("train_end", tr_end))
             test_start_str = str(f.get("test_start", te_start))
         else:
@@ -1368,9 +1371,10 @@ def fold_leak_report(
                     sessions += 1
                     cursor = tsp_cal.next_business_day(cursor)
                 gap = sessions
-                if gap < purge + embargo:
+                if gap <= purge + embargo:
                     issues.append(
-                        f"session purge+embargo gap {gap} < required {purge + embargo} (purge {purge} + embargo {embargo})"
+                        f"session purge+embargo gap {gap} <= required {purge + embargo} "
+                        f"(purge {purge} + embargo {embargo}; label ending on the test start overlaps it)"
                     )
             train_end_str = tr_d.isoformat()
             test_start_str = te_d.isoformat()
@@ -1693,6 +1697,19 @@ def grade_paper_ifts(
         out = dict(e)
         if pos >= len(df) or pos + horizon >= len(df):
             out["status"] = "pending"
+            out["excess_return"] = None
+            out["won"] = None
+            pending += 1
+        elif not all(
+            math.isfinite(float(v)) and float(v) > 0
+            for v in (
+                df[e["from_fund"]].iloc[pos],
+                df[e["from_fund"]].iloc[pos + horizon],
+                df[e["to_fund"]].iloc[pos],
+                df[e["to_fund"]].iloc[pos + horizon],
+            )
+        ):
+            out["status"] = "ungraded_missing_price"
             out["excess_return"] = None
             out["won"] = None
             pending += 1

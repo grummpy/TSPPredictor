@@ -410,7 +410,7 @@ def test_item17_fold_leak_report_passes_and_catches_leaks(tmp_path: Path):
     assert emb_date["passed"] is False
     ok_emb = fold_leak_report(
         "wf-embargo-ok",
-        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 126}],
+        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 127}],
         purge=21,
         embargo=5,
     )
@@ -834,3 +834,33 @@ def test_item07_cpi_yoy_uses_calendar_month_and_skips_missing_prior():
     finally:
         d31.load_snapshot = orig
     assert "cpi_yoy_inflation" not in missing
+
+
+def test_fold_leak_boundary_label_overlap_fails():
+    boundary = fold_leak_report(
+        "wf-boundary",
+        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 121}],
+        purge=21,
+        embargo=0,
+    )
+    assert boundary["passed"] is False
+    strict = fold_leak_report(
+        "wf-boundary-ok",
+        folds=[{"fold": 1, "train_end_idx": 100, "test_start_idx": 122}],
+        purge=21,
+        embargo=0,
+    )
+    assert strict["passed"] is True
+
+
+def test_paper_trade_missing_endpoint_price_is_ungraded(tmp_path: Path, real_prices):
+    diary = tmp_path / "paper_ift.jsonl"
+    log_paper_ift(diary, request_date="2026-07-01", from_fund="G", to_fund="C", rationale="Momentum uptrend", horizon_days=21)
+    prices = real_prices.copy()
+    entry_pos = prices.index.searchsorted(pd.Timestamp("2026-07-01"), side="left")
+    prices.iloc[entry_pos + 21, prices.columns.get_loc("C")] = float("nan")
+    res = grade_paper_ifts(diary, prices=prices, as_of=date(2026, 10, 5))
+    assert res["graded"][0]["status"] == "ungraded_missing_price"
+    assert res["graded"][0]["won"] is None
+    assert res["matured_count"] == 0
+    assert res["hit_rate"] is None
