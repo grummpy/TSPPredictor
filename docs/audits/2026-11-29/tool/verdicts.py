@@ -9,7 +9,7 @@ OV = {}
 
 
 def ov(repo, census, file, lines, verdict, label, reason):
-    for ln in (lines if isinstance(lines, (list, tuple)) else [lines]):
+    for ln in (lines if isinstance(lines, list | tuple) else [lines]):
         OV[(repo, census, file, ln)] = (verdict, label, reason)
 
 

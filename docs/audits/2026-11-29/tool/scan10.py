@@ -5,7 +5,12 @@ candidate sites per census. Review verdicts come from verdicts.py and are applie
 Usage: scan10.py <repo_dir> <repo_name> <out_json>
 """
 from __future__ import annotations
-import hashlib, json, re, subprocess, sys
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
@@ -75,10 +80,10 @@ def block_after(lines: list[str], i: int, lang: str, max_lines=25) -> str:
         ind = len(head) - len(head.lstrip())
         out = [head]
         for j in range(i + 1, min(len(lines), i + max_lines)):
-            l = lines[j]
-            if l.strip() and (len(l) - len(l.lstrip())) <= ind:
+            ln = lines[j]
+            if ln.strip() and (len(ln) - len(ln.lstrip())) <= ind:
                 break
-            out.append(l)
+            out.append(ln)
         return "\n".join(out)
     text = "\n".join(lines[i:i + max_lines])
     k = text.find("{", text.find("catch"))
@@ -326,8 +331,6 @@ def main():
                 found = list(DETECTORS[c](rel, lines, lang))
                 ids = []
                 for k, s in enumerate(found):
-                    raw = lines_for = None
-                    line_no = None
                     # locate line number by searching code text from the detector order
                     sid_key = f"{c}|{rel}|{s['line']}|{s.get('pattern', '')}|{k}"
                     s.update({"census": c, "file": rel, "lang": lang, "artifact_id": art["artifact_id"],
