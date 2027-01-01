@@ -234,12 +234,13 @@ def compute_return_seasonality_null(
         perm_matrix[i] = rng.permutation(vals)
     null_means = (perm_matrix @ indicator.T) / safe_counts[None, :]  # (P, 12)
 
+    pooled_mean = float(np.mean(vals))
     out_months: list[dict[str, Any]] = []
     for m in present_months:
         col = null_means[:, m - 1]
         obs = float(obs_means[m - 1])
         p05, p95 = np.quantile(col, [0.05, 0.95])
-        p_val = float((np.sum(np.abs(col) >= abs(obs)) + 1) / (permutations + 1))
+        p_val = float((np.sum(np.abs(col - pooled_mean) >= abs(obs - pooled_mean)) + 1) / (permutations + 1))
         out_months.append(
             {
                 "month": int(m),

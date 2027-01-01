@@ -488,3 +488,13 @@ def test_sktime_forecast_enforces_as_of_without_available_dates() -> None:
     assert res["observations_used"] == 3
     with pytest.raises(ValueError, match="available_dates"):
         conn.sktime_publication_safe_forecast(pd.Series([1.0, 1.1, 1.2]), as_of="2026-04-01")
+
+
+def test_fn5_seasonality_null_centers_on_pooled_mean() -> None:
+    dates = pd.bdate_range("2020-01-02", periods=500)
+    rets = np.where(dates.month == 1, 0.001, 0.010)
+    px = pd.Series(10.0 * np.cumprod(1.0 + rets), index=dates)
+    res = j.compute_return_seasonality_null(px, permutations=200, seed=4)
+    jan = [m for m in res["months"] if m["month"] == 1][0]
+    assert jan["two_sided_p"] < 0.05
+    assert jan["significant_05"] is True
