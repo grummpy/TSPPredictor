@@ -1032,3 +1032,25 @@ def test_noon_cutoff_uses_observed_and_explicit_calendars() -> None:
 
     before_snapshot = j.noon_cutoff_two_account_view("2001-01-09", "S")
     assert before_snapshot["accounts"]["civilian"]["before_noon_et"]["posting_date"] == "2001-01-09"
+
+def test_codex_atlas_preserves_subset_fund_labels() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=2)
+    a = pd.DataFrame([[0.9, 0.1], [0.2, 0.8]], index=dates, columns=["S", "C"])
+    b = a.loc[:, ["C", "S"]]
+    result = j.strategy_disagreement_atlas(dates, {"a": a, "b": b})
+    assert result["atlas"][0]["picks"] == {"a": "S", "b": "S"}
+    assert result["atlas"][1]["picks"] == {"a": "C", "b": "C"}
+    assert result["split_sessions"] == 0
+
+    unknown = a.rename(columns={"S": "unknown"})
+    with pytest.raises(ValueError, match="atlas probability columns"):
+        j.strategy_disagreement_atlas(dates, {"a": unknown, "b": unknown})
+
+
+def test_codex_atlas_aligns_mixed_labeled_and_positional_inputs() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=1)
+    labeled = pd.DataFrame([[0.9, 0.1]], index=dates, columns=["F", "G"])
+    result = j.strategy_disagreement_atlas(dates, {"a": labeled, "b": np.array([[0.1, 0.9]])})
+    assert result["atlas"][0]["picks"] == {"a": "F", "b": "F"}
+    assert result["unanimous_rate"] == 1.0
+    assert result["atlas"][0]["jsd"] == pytest.approx(0.0)

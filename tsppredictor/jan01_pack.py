@@ -1192,6 +1192,25 @@ def strategy_disagreement_atlas(
     if len(idx) != stats["sessions"]:
         raise ValueError("atlas dates must have one entry per probability session")
     names = stats["models"]
+    fund_columns = tuple(FUNDS)
+    frames = [probabilities[n] for n in names if isinstance(probabilities[n], pd.DataFrame)]
+    if frames:
+        columns = tuple(frames[0].columns)
+        if any(c not in FUNDS for c in columns):
+            raise ValueError("atlas probability columns must name TSP funds: G, F, C, S, I")
+        fund_columns = tuple(FUNDS) if len(columns) == len(FUNDS) else columns
+        if len(frames) != len(probabilities):
+            # Unlabeled arrays are positional in canonical G/F/C/S/I order.
+            positional = tuple(FUNDS[: len(columns)])
+            if set(fund_columns) != set(positional):
+                raise ValueError("unlabeled atlas probabilities must use the same funds as labeled frames")
+            if fund_columns != positional:
+                order = [positional.index(c) for c in fund_columns]
+                for name in names:
+                    if not isinstance(probabilities[name], pd.DataFrame):
+                        aligned[name] = aligned[name][:, order]
+                stats = measure_model_disagreement(aligned)
+
     entries: list[dict[str, Any]] = []
     unavailable = set(stats["unavailable_indices"])
     for i in range(stats["sessions"]):
@@ -1199,7 +1218,7 @@ def strategy_disagreement_atlas(
         for name in names:
             row = aligned[name][i]
             if np.all(np.isfinite(row) & (row >= 0)) and np.sum(row) > 0:
-                picks[name] = FUNDS[int(np.argmax(row))]
+                picks[name] = fund_columns[int(np.argmax(row))]
             else:
                 picks[name] = None
         available = i not in unavailable
