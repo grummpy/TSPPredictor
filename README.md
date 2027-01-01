@@ -197,6 +197,10 @@ The component sheet used for color, badges, the gauge, and the explanation card 
 
 See `docs/DEC26_IDEA_PACK.md`. In short: CLI startup rechecks `data/snapshot/MANIFEST.csv` hashes; backtests still enforce the two-IFT monthly limit and now audit that quota; `tsp dec26-addons` writes the offline desks; `tsp lookahead-leak` poisons future prices and checks that past features do not move. Optional Dec 26 connectors stay off until `enabled=True`.
 
+## Dec 24 additions
+
+See `docs/DEC24_IDEA_PACK.md`. Today shows a noon-ET cutoff countdown and a G-only transfer reminder. The scoreboard adds max months underwater and mutes Sharpe when the active regime bucket has fewer than 30 out-of-sample days. `tsp vintage-replay --delay 1` is the missed-noon stress. `tsp dec24-addons` writes the offline add-on pages.
+
 ## Offline research lab
 
 The research lab is separate from the forecast dashboard. It uses selected
