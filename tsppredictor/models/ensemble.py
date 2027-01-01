@@ -154,3 +154,57 @@ def policy_over_folds(
             }
         )
     return out, folds
+
+def ensemble_disagreement_meter(
+    votes: dict[str, dict[str, float] | str],
+    hold_threshold: float = 0.35,
+) -> dict:
+    """Surface vote spread across rules, ML, and regimes so low-consensus days default to hold."""
+    if not votes:
+        return {
+            "disagreement": 1.0,
+            "consensus": 0.0,
+            "action": "hold",
+            "defaulted_to_hold": True,
+            "top_fund": None,
+            "hold_threshold": float(hold_threshold),
+            "voters": {},
+            "mean_weights": {},
+        }
+    vectors: dict[str, np.ndarray] = {}
+    picks: dict[str, str] = {}
+    for voter, vote in votes.items():
+        if isinstance(vote, str):
+            fund = vote.strip().upper()
+            vec = np.array([1.0 if f == fund else 0.0 for f in FUNDS], dtype=float)
+            vectors[voter] = vec
+            picks[voter] = fund
+        else:
+            raw = np.array([float(vote.get(f, 0.0)) for f in FUNDS], dtype=float)
+            total = float(raw.sum())
+            vec = raw / total if total > 0 else np.zeros(len(FUNDS), dtype=float)
+            vectors[voter] = vec
+            picks[voter] = FUNDS[int(np.argmax(vec))] if total > 0 else "G"
+    names = list(vectors.keys())
+    if len(names) == 1:
+        spread = 0.0
+    else:
+        dists = []
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                dists.append(0.5 * float(np.abs(vectors[names[i]] - vectors[names[j]]).sum()))
+        spread = float(np.mean(dists))
+    mean_vec = np.mean(np.vstack(list(vectors.values())), axis=0)
+    top_idx = int(np.argmax(mean_vec))
+    top_fund = FUNDS[top_idx]
+    action = "hold" if spread >= hold_threshold else f"allocate_{top_fund}"
+    return {
+        "disagreement": round(spread, 6),
+        "consensus": round(1.0 - spread, 6),
+        "action": action,
+        "defaulted_to_hold": spread >= hold_threshold,
+        "top_fund": top_fund,
+        "hold_threshold": float(hold_threshold),
+        "voters": picks,
+        "mean_weights": {f: round(float(mean_vec[i]), 6) for i, f in enumerate(FUNDS)},
+    }

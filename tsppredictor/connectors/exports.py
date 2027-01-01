@@ -85,3 +85,74 @@ def export_evidence_project(scoreboard_rows: list[dict], output: Path) -> dict:
         "dependencies": {"@evidence-dev/evidence": "latest", "@evidence-dev/csv": "latest"},
     }, indent=2), encoding="utf-8")
     return {"project": str(output), "rows": len(scoreboard_rows)}
+
+def export_parquet_archive(
+    frames: dict[str, object],
+    out_dir: Path,
+    version: str | None = None,
+) -> dict:
+    """Write versioned Parquet snapshots (with CSV+manifest fallback if pyarrow/fastparquet is absent)."""
+    from datetime import UTC, datetime
+
+    import pandas as pd
+
+    ver = version or datetime.now(UTC).strftime("v%Y%m%dT%H%M%SZ")
+
+    def archive_name(name: object) -> str:
+        return "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(name))
+
+    # Validate before creating or writing anything. macOS volumes are usually
+    # case-insensitive and treat canonically equivalent Unicode names as equal.
+    import unicodedata
+
+    seen: dict[str, object] = {}
+    for name in frames:
+        safe = archive_name(name)
+        key = unicodedata.normalize("NFC", safe).casefold()
+        if key in seen:
+            raise ValueError(
+                f"Frames {seen[key]!r} and {name!r} map to the same archive filename {safe!r}; rename one of them."
+            )
+        seen[key] = name
+
+    target = Path(out_dir) / ver
+    target.mkdir(parents=True, exist_ok=True)
+    engine = None
+    for candidate in ("pyarrow", "fastparquet"):
+        try:
+            __import__(candidate)
+            engine = candidate
+            break
+        except ImportError:
+            continue
+    artifacts = []
+    for name, df in frames.items():
+        safe = archive_name(name)
+        frame = df if isinstance(df, pd.DataFrame) else pd.DataFrame(df)
+        if engine:
+            path = target / f"{safe}.parquet"
+            frame.to_parquet(path, engine=engine, index=True)
+            fmt = "parquet"
+        else:
+            path = target / f"{safe}.csv"
+            frame.to_csv(path, index=True)
+            fmt = "csv_fallback"
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        artifacts.append({
+            "name": safe,
+            "format": fmt,
+            "rows": int(len(frame)),
+            "columns": list(frame.columns),
+            "path": str(path),
+            "sha256": sha,
+        })
+    manifest = {
+        "version": ver,
+        "parquet_engine": engine,
+        "duckdb_ready": engine is not None,
+        "artifacts": artifacts,
+        "not_advice": NOT_ADVICE,
+    }
+    manifest_path = target / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return {**manifest, "manifest_path": str(manifest_path), "directory": str(target)}
