@@ -80,7 +80,37 @@ def compare_starting_year_cohorts(
         sub = px.loc[dates.year >= yr]
         if len(sub) < max(20, lag + 5):
             continue
-        targets = np.asarray(strategy(sub), dtype=float)
+        output = strategy(sub)
+        if isinstance(output, pd.DataFrame):
+            frame = output.copy()
+            default_columns = pd.RangeIndex(5)
+            if (
+                not frame.columns.is_unique
+                or not frame.index.is_unique
+                or len(frame.index) != len(sub)
+                or len(frame.columns) != len(FUNDS)
+            ):
+                raise ValueError("cohort target DataFrame must have unique sessions and five TSP funds")
+            if not frame.columns.equals(default_columns):
+                if set(frame.columns) != set(FUNDS):
+                    raise ValueError("cohort target DataFrame columns must be G, F, C, S, I")
+                frame = frame.loc[:, list(FUNDS)]
+            if not frame.index.equals(sub.index):
+                if frame.index.equals(pd.RangeIndex(len(sub))):
+                    frame.index = sub.index
+                else:
+                    if not sub.index.is_unique or set(frame.index) != set(sub.index):
+                        raise ValueError("cohort target DataFrame sessions must match price sessions")
+                    frame = frame.loc[sub.index]
+            output = frame
+        elif isinstance(output, pd.Series):
+            if not output.index.is_unique:
+                raise ValueError("cohort target Series must have unique labels")
+            if set(output.index) == set(FUNDS) and len(output) == len(FUNDS):
+                output = output.loc[list(FUNDS)]
+            elif not output.index.equals(pd.RangeIndex(len(FUNDS))):
+                raise ValueError("cohort target Series must name G, F, C, S, I")
+        targets = np.asarray(output, dtype=float)
         if targets.ndim == 1:
             targets = np.tile(as_weights(targets), (len(sub), 1))
         sim = simulate_targets(pd.DatetimeIndex(sub.index), targets, lag=lag, prices=sub)

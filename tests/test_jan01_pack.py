@@ -1094,3 +1094,31 @@ def test_codex_challenger_aligns_labeled_outcomes() -> None:
     duplicate.index = pd.DatetimeIndex([dates[0]] * n)
     with pytest.raises(ValueError, match="challenger label index"):
         conn.catboost_walkforward_challenger(X, duplicate, test_start=100)
+
+def test_codex_cohorts_align_labeled_strategy_targets(sample_prices: pd.DataFrame) -> None:
+    prices = sample_prices.iloc[:300, :]
+
+    def labeled(df: pd.DataFrame) -> pd.DataFrame:
+        frame = pd.DataFrame(0.0, index=df.index, columns=list(j.FUNDS))
+        frame["C"] = 1.0
+        frame.loc[df.index[len(df) // 2]:, ["C", "S"]] = [0.0, 1.0]
+        return frame
+
+    expected = j.compare_starting_year_cohorts(lambda df: labeled(df).to_numpy(), prices)
+    actual = j.compare_starting_year_cohorts(
+        lambda df: labeled(df).iloc[::-1, ::-1], prices
+    )
+    assert actual == expected
+    assert j.compare_starting_year_cohorts(
+        lambda df: pd.DataFrame(labeled(df).to_numpy()), prices
+    ) == expected
+    assert j.compare_starting_year_cohorts(
+        lambda df: pd.Series({"S": 1.0, "C": 0.0, "G": 0.0, "F": 0.0, "I": 0.0}), prices
+    ) == j.compare_starting_year_cohorts(lambda df: np.array([0.0, 0.0, 0.0, 1.0, 0.0]), prices)
+
+    with pytest.raises(ValueError, match="columns"):
+        j.compare_starting_year_cohorts(lambda df: labeled(df).rename(columns={"C": "unknown"}), prices)
+    with pytest.raises(ValueError, match="sessions"):
+        j.compare_starting_year_cohorts(
+            lambda df: labeled(df).set_axis(df.index + pd.Timedelta(days=1000)), prices
+        )
