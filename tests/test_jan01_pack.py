@@ -799,3 +799,33 @@ def test_codex_challenger_reports_unavailable_for_single_class_training() -> Non
     assert res["pretrain_gate_verdict"] is None
     assert res["labeled_test_rows"] == 45
     assert res["excluded_unlabeled_rows"] == 6
+
+
+def test_codex_transfer_layers_preserve_quota_exemptions() -> None:
+    from dataclasses import asdict
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from tsppredictor.calendar import TSPCalendar
+    from tsppredictor.rules.ift import TransferBook
+
+    book = TransferBook(calendar=TSPCalendar(pd.bdate_range("2026-12-01", "2027-01-29")))
+    events = []
+    for day, target in [(4, "C"), (5, "S"), (6, "G"), (7, "G"), (8, "C")]:
+        result = book.request("civilian", datetime(2027, 1, day, 10, tzinfo=ZoneInfo("America/New_York")), target)
+        events.append({"date": str(result.posting_date), "weights": target, **asdict(result)})
+
+    explicit = j.contribution_vs_transfer_layers([], events)["layers"]["existing_balance_ift"]
+    logged = j.contribution_vs_transfer_layers([], book.log)
+    assert [e["consumes_ift_quota"] for e in explicit] == [True, True, False, False, False]
+    assert logged["layers"]["existing_balance_ift"] == explicit
+
+    manual = j.contribution_vs_transfer_layers(
+        [],
+        [
+            {"date": "2027-01-04", "weights": "G"},
+            {"date": "2027-01-05", "weights": "G", "g_only_after_limit": True},
+            {"date": "2027-01-06", "weights": "C", "consumes_ift_quota": False},
+        ],
+    )
+    assert [e["consumes_ift_quota"] for e in manual["layers"]["existing_balance_ift"]] == [True, False, False]

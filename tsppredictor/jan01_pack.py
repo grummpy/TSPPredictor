@@ -1006,15 +1006,28 @@ def contribution_vs_transfer_layers(
         }
         for ev in contribution_elections
     ]
-    transfer_layer = [
-        {
-            "date": str(ev["date"]),
-            "layer": "existing_balance_ift",
-            "consumes_ift_quota": True,
-            "weights": {f: round(float(w), 6) for f, w in zip(FUNDS, as_weights(ev["weights"]))},
-        }
-        for ev in transfer_events
-    ]
+    transfer_layer = []
+    for ev in transfer_events:
+        # TransferBook.TransferResult exposes these flags. Its log stores the same
+        # information through accepted/reason, posting_date, and target.
+        consumes = True
+        for key in ("counted_as_unrestricted", "consumes_ift_quota", "accepted"):
+            if key in ev and not ev[key]:
+                consumes = False
+        if ev.get("g_only_after_limit", False):
+            consumes = False
+        if ev.get("reason") == "posted as a G-only transfer after the monthly limit":
+            consumes = False
+        date_value = ev["date"] if "date" in ev else ev["posting_date"]
+        weights = ev["weights"] if "weights" in ev else ev["target"]
+        transfer_layer.append(
+            {
+                "date": str(date_value),
+                "layer": "existing_balance_ift",
+                "consumes_ift_quota": consumes,
+                "weights": {f: round(float(w), 6) for f, w in zip(FUNDS, as_weights(weights))},
+            }
+        )
     return {
         "layers": {"new_contributions": contrib_layer, "existing_balance_ift": transfer_layer},
         "contribution_changes": len(contrib_layer),
