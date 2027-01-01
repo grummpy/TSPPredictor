@@ -39,8 +39,12 @@ DIGEST_KEEP_LAST = 5
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        # A failed write must not leave a stray temp file next to the profile.
+        tmp.unlink(missing_ok=True)
 
 
 def history_digest(prices: pd.DataFrame, keep_last: int = DIGEST_KEEP_LAST, rows: int | None = None) -> dict:
@@ -88,7 +92,11 @@ def l_fund_profile(l_frame: pd.DataFrame | None) -> dict:
 
 
 def compare(previous: dict, current: dict, *, volatility_ratio: float = VOLATILITY_RATIO) -> list[dict]:
-    """Flags: fewer rows than before, or a return std at least ``volatility_ratio`` times higher or lower."""
+    """Flags: fewer rows than before, or a return std at least ``volatility_ratio`` times higher or lower.
+
+    The default ``volatility_ratio`` of 1.414 is the old ``z**(1/4)`` threshold
+    (z=4), so the same moves are flagged as before.
+    """
     if volatility_ratio <= 1:
         raise ValueError("volatility_ratio must be greater than 1")
     flags = []
