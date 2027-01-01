@@ -771,7 +771,14 @@ def verdict_distance_indicators(
     *,
     dsr_threshold: float = 0.95,
 ) -> dict[str, Any]:
-    """Improvement #5: Quantify exact distance from an Inconclusive verdict to Beat."""
+    """Improvement #5: Quantify exact distance from an Inconclusive verdict to Beat.
+
+    The DSR threshold is fixed at 0.95, the authoritative threshold used by
+    honesty_verdict; any other dsr_threshold is rejected so the gaps,
+    readiness score, and verdict cannot disagree.
+    """
+    if float(dsr_threshold) != 0.95:
+        raise ValueError(f"dsr_threshold is fixed at 0.95 by the honesty verdict, got {dsr_threshold}")
     low, high = float(ci90[0]), float(ci90[1])
     v = honesty_verdict(float(excess_cagr), [low, high], dsr)
     cagr_gap = max(0.0, 1e-9 - float(excess_cagr)) if excess_cagr <= 0 else 0.0
@@ -1065,7 +1072,12 @@ def strategy_disagreement_atlas(
     idx = pd.DatetimeIndex(dates)
     entries: list[dict[str, Any]] = []
     for i in range(stats["sessions"]):
-        picks = {name: FUNDS[int(np.argmax(np.asarray(probabilities[name])[i]))] for name in names}
+        picks = {}
+        for name in names:
+            arr = np.asarray(probabilities[name], dtype=float)
+            if arr.ndim == 1:
+                arr = arr[None, :]
+            picks[name] = FUNDS[int(np.argmax(arr[i]))]
         entries.append(
             {
                 "date": str(idx[i].date()) if i < len(idx) else str(i),

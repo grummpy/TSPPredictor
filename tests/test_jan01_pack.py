@@ -677,3 +677,18 @@ def test_codex_vix_banner_uses_backward_asof_alignment(sample_prices: pd.DataFra
     assert res2["fallback_sessions"] == int((before_first & rv_ready).sum())
     assert res2["fallback_sessions"] > 0
     assert res2["fallback_active"] is True
+
+
+def test_codex_atlas_handles_single_session_probability_vectors() -> None:
+    dates = pd.DatetimeIndex(["2026-12-31"])
+    probs = {"m1": np.array([0.1, 0.1, 0.6, 0.1, 0.1]), "m2": np.array([0.1, 0.1, 0.1, 0.6, 0.1])}
+    atlas = j.strategy_disagreement_atlas(dates, probs)
+    assert atlas["atlas"][0]["picks"] == {"m1": "C", "m2": "S"}
+    assert atlas["split_sessions"] == 1
+
+
+def test_codex_verdict_distance_rejects_other_dsr_thresholds() -> None:
+    ok = j.verdict_distance_indicators(0.04, [0.01, 0.07], 0.96, dsr_threshold=0.95)
+    assert ok["verdict"] == "Beat"
+    with pytest.raises(ValueError, match="dsr_threshold"):
+        j.verdict_distance_indicators(0.04, [0.01, 0.07], 0.96, dsr_threshold=0.99)
