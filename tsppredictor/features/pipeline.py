@@ -74,7 +74,9 @@ def _lagged_h15(h15: pd.DataFrame, decision_index: pd.DatetimeIndex) -> pd.DataF
             out[col] = np.nan
             continue
         values = pd.to_numeric(frame[col], errors="coerce")
-        out[col] = asof_values(decision_index, pd.Series(frame["available_on"].to_numpy()), values).to_numpy()
+        # Days with no published rate (holidays) are skipped, so the last published rate carries forward.
+        have = values.notna().to_numpy()
+        out[col] = asof_values(decision_index, pd.Series(frame["available_on"].to_numpy()[have]), values[have]).to_numpy()
     return out
 
 
