@@ -954,3 +954,47 @@ def test_codex_disagreement_excludes_unavailable_predictions() -> None:
     assert empty["evaluated_sessions"] == 0
     assert empty["unanimous_rate"] is None
     assert empty["mean_jsd"] is None
+
+
+@pytest.mark.parametrize("invalid", [-100.0, -0.001, 1.001, 100.0])
+def test_codex_fallback_gate_rejects_out_of_range_probabilities(
+    sample_ml_split: tuple[pd.DataFrame, pd.DataFrame], invalid: float
+) -> None:
+    from tsppredictor.ml_quality_bridge import _fallback_pretrain_gate
+
+    tr, te = sample_ml_split
+
+    def gate(frame: pd.DataFrame):
+        return _fallback_pretrain_gate(
+            tr,
+            frame,
+            model_name="range-prob-test",
+            feature_cols=["c_mom_21", "c_rv20"],
+            decision_time_col="decision_date",
+            feature_time_col="feature_date",
+            label_col="label",
+            prob_col="prob",
+            group_col=None,
+            reference_date="2026-07-28",
+            last_obs_date=None,
+            freshness_sla_days=5,
+            min_sample_n=30,
+            max_ece=0.10,
+            leak_threshold=0.95,
+        )
+
+    boundaries = te.copy()
+    boundaries["label"] = np.arange(len(boundaries)) % 2
+    boundaries["prob"] = boundaries["label"].astype(float)
+    valid = gate(boundaries)
+    cal = next(c for c in valid["checks"] if c["module"] == "calibrationcard")
+    assert cal["status"] == "PASS"
+
+    bad = boundaries.copy()
+    bad.loc[bad.index[0], "prob"] = invalid
+    rejected = gate(bad)
+    assert rejected["verdict"] == "BLOCK"
+    cal = next(c for c in rejected["checks"] if c["module"] == "calibrationcard")
+    assert cal["status"] == "FAIL"
+    assert cal["raw"]["out_of_range_count"] == 1
+    assert cal["raw"]["ece"] is None

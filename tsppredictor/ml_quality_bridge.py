@@ -246,6 +246,15 @@ def _fallback_pretrain_gate(
                 f"Calibration failed: {missing_count} non-finite probability/label observation(s)",
                 {"missing_count": missing_count, "ece": None, "brier": None},
             )
+        elif np.any((p_raw < 0.0) | (p_raw > 1.0)):
+            out_of_range = int(np.sum((p_raw < 0.0) | (p_raw > 1.0)))
+            record(
+                "calibrationcard",
+                "FAIL",
+                f"out_of_range={out_of_range}",
+                f"Calibration failed: {out_of_range} probability value(s) outside [0, 1]",
+                {"out_of_range_count": out_of_range, "ece": None, "brier": None},
+            )
         else:
             p = np.clip(p_raw[valid_mask], 1e-6, 1 - 1e-6)
             y = y_raw[valid_mask]
