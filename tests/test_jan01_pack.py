@@ -776,3 +776,26 @@ def test_codex_challenger_drops_unavailable_labels_and_imputes_warmup_nans() -> 
     assert res["excluded_unlabeled_rows"] == 5
     assert res["labeled_test_rows"] == n - 110 - 5
     assert 0.0 <= res["test_accuracy"] <= 1.0
+
+
+def test_codex_challenger_reports_unavailable_for_single_class_training() -> None:
+    rng = np.random.default_rng(12)
+    n = 160
+    X = pd.DataFrame({"c_mom_252": rng.normal(size=n), "c_rv20": rng.uniform(size=n)})
+    X.loc[:20, "c_mom_252"] = np.nan
+    y = pd.Series(["G"] * n, dtype=object)
+    y.iloc[5] = None
+    # Different labels in the test period must not make the training fold appear trainable.
+    y.iloc[110:130] = "C"
+    y.iloc[-5:] = None
+    res = conn.call(
+        "catboost_challenger",
+        enabled=True,
+        params={"features": X, "labels": y, "test_start": 110},
+    )["data"]
+    assert res["status"] == "unavailable"
+    assert res["insufficient_data"] is True
+    assert res["test_accuracy"] is None
+    assert res["pretrain_gate_verdict"] is None
+    assert res["labeled_test_rows"] == 45
+    assert res["excluded_unlabeled_rows"] == 6

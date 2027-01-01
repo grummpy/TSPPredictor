@@ -345,6 +345,23 @@ def catboost_walkforward_challenger(
     if len(X_train) == 0:
         raise ValueError("training slice has no labeled observations")
 
+    if y_train.nunique() < 2:
+        # A classifier needs at least two classes; later test labels must not influence this decision.
+        return {
+            "backend": "none",
+            "status": "unavailable",
+            "insufficient_data": True,
+            "reason": "training slice contains fewer than two label classes",
+            "train_end": int(train_end),
+            "test_start": int(test_start),
+            "purged_and_embargoed_rows": int(test_start - train_end - 1),
+            "test_accuracy": None,
+            "labeled_test_rows": int(len(X_test)),
+            "excluded_unlabeled_rows": excluded_unlabeled,
+            "pretrain_gate_verdict": None,
+            "pretrain_gate_backend": None,
+        }
+
     backend = "sklearn-gbm-fallback"
     try:
         from catboost import CatBoostClassifier  # type: ignore[import-not-found]
