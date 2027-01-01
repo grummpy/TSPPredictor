@@ -657,3 +657,23 @@ def test_codex_fallback_gate_rejects_missing_timestamps(
     )
     asof = [c for c in res["checks"] if c["module"] == "asofjoinguard"][0]
     assert asof["status"] == "FAIL"
+
+
+def test_codex_vix_banner_uses_backward_asof_alignment(sample_prices: pd.DataFrame) -> None:
+    px = sample_prices.iloc[:60]
+    idx = px.index
+    # VIX observed on every other session only; the pipeline carries the prior close forward.
+    vix = pd.Series(np.linspace(15.0, 25.0, len(idx))[::2], index=idx[::2])
+    res = j.missing_vix_fallback_banner(px, vix=vix)
+    assert res["fallback_active"] is False
+    assert res["fallback_sessions"] == 0
+    expected = vix.reindex(idx).ffill()
+    np.testing.assert_allclose(res["vol_level"].to_numpy(dtype=float), expected.to_numpy(dtype=float))
+    # Sessions before the first VIX observation do fall back to realized vol.
+    late = vix.iloc[15:]
+    res2 = j.missing_vix_fallback_banner(px, vix=late)
+    before_first = idx < late.index[0]
+    rv_ready = px["C"].astype(float).pct_change().rolling(20, min_periods=20).std(ddof=1).notna().to_numpy()
+    assert res2["fallback_sessions"] == int((before_first & rv_ready).sum())
+    assert res2["fallback_sessions"] > 0
+    assert res2["fallback_active"] is True

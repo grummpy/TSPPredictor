@@ -31,6 +31,7 @@ from tsppredictor.backtest.walkforward import (
 from tsppredictor.calendar import TSPCalendar
 from tsppredictor.data.ingest_macro import FRED_SERIES
 from tsppredictor.data.release_calendar import SHUTDOWN_MONTHS, calendar_table
+from tsppredictor.features.lags import asof_values
 from tsppredictor.features.spec import FEATURES as FEATURE_SPECS
 from tsppredictor.ml_quality_bridge import run_tsp_pretrain_gate
 from tsppredictor.rules.ift import TransferBook, as_weights
@@ -855,7 +856,14 @@ def missing_vix_fallback_banner(
             "volatility (annualized, decimal units) as an offline fallback."
         )
     else:
-        aligned = vix.reindex(prices.index).astype(float)
+        # Backward as-of alignment, matching features/pipeline.py::_apply_vix (carry the latest VIX forward).
+        vix_clean = vix.dropna().astype(float)
+        aligned = asof_values(
+            pd.DatetimeIndex(prices.index),
+            pd.Series(pd.DatetimeIndex(vix_clean.index)),
+            pd.Series(vix_clean.to_numpy()),
+        )
+        aligned.index = prices.index
         missing_mask = aligned.isna() & c_rv20.notna()
         vol_level = aligned.fillna(c_rv20)
         fallback_sessions = int(missing_mask.sum())
