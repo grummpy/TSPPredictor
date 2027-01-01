@@ -14,6 +14,30 @@ VOLATILE_KEYS = {"elapsed_seconds"}
 UNHASHED = {f"data/{MANIFEST_NAME}", f"data/{PROVENANCE_NAME}", "data/alert.json"}
 
 
+def verify_snapshot_manifest(snapshot: Path | None = None) -> dict:
+    """CLI/startup check: every present MANIFEST.csv file must match its SHA-256 digest."""
+    from tsppredictor.data.snapshot import verify_manifest
+    from tsppredictor.paths import snapshot_dir
+
+    root = Path(snapshot) if snapshot is not None else snapshot_dir()
+    report = verify_manifest(root)
+    if (root / "MANIFEST.csv").exists():
+        report["manifest_sha256"] = sha256_file(root / "MANIFEST.csv")
+    else:
+        report["manifest_sha256"] = None
+    return report
+
+
+def require_snapshot_manifest(snapshot: Path | None = None) -> dict:
+    report = verify_snapshot_manifest(snapshot)
+    if not report.get("ok"):
+        raise ValueError(
+            "Snapshot MANIFEST.csv hash check failed: "
+            f"mismatched={report.get('mismatched')}, required_missing={report.get('required_missing')}"
+        )
+    return report
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
@@ -80,11 +104,48 @@ def verify_build_manifest(dist: Path, snapshot: Path | None = None) -> dict:
             "data_as_of": manifest.get("data_as_of")}
 
 
+def snapshot_provenance(snapshot: Path | None = None) -> dict:
+    """Exact snapshot MANIFEST hash and last bundled trading date."""
+    from tsppredictor.paths import snapshot_dir
+
+    root = Path(snapshot) if snapshot is not None else snapshot_dir()
+    manifest = root / "MANIFEST.csv"
+    daily = root / "tsp_daily_share_prices.csv"
+    last = None
+    if daily.exists():
+        import pandas as pd
+
+        dates = pd.read_csv(daily, usecols=["Date"])["Date"]
+        last = str(pd.to_datetime(dates).max().date())
+    digest = sha256_file(manifest) if manifest.exists() else None
+    return {
+        "snapshot_manifest_sha256": digest,
+        "snapshot_manifest_sha256_16": digest[:16] if digest else None,
+        "last_trading_date": last,
+        "manifest_path": "data/snapshot/MANIFEST.csv",
+    }
+
+
+def report_footer_html(snapshot: Path | None = None) -> str:
+    """Footer stamp for exported HTML reports."""
+    info = snapshot_provenance(snapshot)
+    digest = info["snapshot_manifest_sha256_16"] or "missing"
+    last = info["last_trading_date"] or "unknown"
+    return (
+        f'<footer class="provenance-footer">Snapshot MANIFEST sha256-16 {digest}. '
+        f"Last trading date {last}. Educational only, not advice.</footer>"
+    )
+
+
 def write_provenance_badge(dist: Path, snapshot: Path | None = None) -> dict:
     """Provenance Badge: record the verify result for the report page."""
     result = verify_build_manifest(dist, snapshot)
+    snap = snapshot_provenance(snapshot)
     badge = {"verified": result["ok"], "checked": result["checked"], "problems": result["problems"][:20],
              "source_revision": result.get("source_revision"), "data_as_of": result.get("data_as_of"),
+             "snapshot_manifest_sha256": snap["snapshot_manifest_sha256"],
+             "snapshot_manifest_sha256_16": snap["snapshot_manifest_sha256_16"],
+             "last_trading_date": snap["last_trading_date"],
              "verified_at": datetime.now(UTC).isoformat()}
     (Path(dist) / "data" / PROVENANCE_NAME).write_text(json.dumps(badge, indent=2), encoding="utf-8")
     return badge
@@ -144,3 +205,46 @@ def reproduce(reference_dist: Path, work_dir: Path) -> dict:
     result = compare_builds(Path(reference_dist), Path(work_dir))
     result["reference_revision"] = (ref_manifest.get("source") or {}).get("revision")
     return result
+
+def compute_dataset_sha256(snapshot_dir: Path) -> str:
+    """Compute a deterministic combined SHA-256 over all canonical files in ``snapshot_dir``."""
+    root = Path(snapshot_dir)
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(".") or "/." in rel:
+            continue
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha256_file(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def stamp_report_provenance(
+    content: str,
+    snapshot_dir: Path,
+    fmt: str = "markdown",
+    generated_at: str | None = None,
+) -> dict:
+    """Stamp an HTML or Markdown daily report with the input dataset SHA-256."""
+    dataset_sha = compute_dataset_sha256(snapshot_dir)
+    ts = generated_at or datetime.now(UTC).isoformat()
+    fmt_l = fmt.lower().strip()
+    if fmt_l == "html":
+        meta = f"<!-- tsp-dataset-sha256: {dataset_sha} generated-at: {ts} -->"
+        footer = f'<footer class="tsp-provenance" data-dataset-sha256="{dataset_sha}">Dataset SHA-256: <code>{dataset_sha[:16]}</code> (full: {dataset_sha})</footer>'
+        if "</body>" in content:
+            stamped = content.replace("</body>", f"{footer}\n{meta}\n</body>", 1)
+        else:
+            stamped = f"{content}\n{footer}\n{meta}\n"
+    else:
+        stamped = f"{content.rstrip()}\n\n---\n_Provenance — Input Dataset SHA-256: {dataset_sha} · Generated: {ts}_\n"
+    return {
+        "dataset_sha256": dataset_sha,
+        "generated_at": ts,
+        "format": fmt_l,
+        "stamped_content": stamped,
+    }
