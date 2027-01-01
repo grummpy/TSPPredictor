@@ -280,7 +280,19 @@ def riskfolio_constrained_allocation(
 def vectorbt_crosscheck(prices: pd.DataFrame, weights: np.ndarray | pd.DataFrame) -> dict[str, Any]:
     """Independent vectorized array cross-check of portfolio performance metrics."""
     px = prices.loc[:, list(FUNDS)].astype(float)
-    w = np.asarray(weights, dtype=float)
+    if isinstance(weights, pd.DataFrame):
+        # Labeled weights are aligned to the price sessions and the FUNDS column order.
+        missing_cols = [f for f in FUNDS if f not in weights.columns]
+        if missing_cols:
+            raise ValueError(f"weights DataFrame is missing fund columns {missing_cols}")
+        wdf = weights.loc[:, list(FUNDS)]
+        if not wdf.index.equals(px.index):
+            if not (wdf.index.is_unique and px.index.is_unique) or set(wdf.index) != set(px.index):
+                raise ValueError("weights DataFrame index must cover exactly the price sessions")
+            wdf = wdf.reindex(px.index)
+        w = wdf.to_numpy(dtype=float)
+    else:
+        w = np.asarray(weights, dtype=float)
     if w.shape != px.shape:
         raise ValueError(f"weights shape {w.shape} != prices shape {px.shape}")
     rets = px.pct_change().fillna(0.0).to_numpy(dtype=float)

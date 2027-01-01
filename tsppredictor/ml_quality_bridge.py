@@ -176,7 +176,13 @@ def _fallback_pretrain_gate(
 
     if cols or group_col:
         exact_dup = 0
-        if cols:
+        if decision_time_col in train_df.columns and decision_time_col in test_df.columns:
+            # Observation identity: the same decision session appearing in both splits.
+            # Equal feature values on different sessions (e.g. discrete indicators) are not leakage.
+            train_ids = set(pd.to_datetime(train_df[decision_time_col]).dropna())
+            test_ids = set(pd.to_datetime(test_df[decision_time_col]).dropna())
+            exact_dup = len(train_ids & test_ids)
+        elif cols:
             train_keys = set(map(tuple, train_df[cols].round(8).to_numpy()))
             test_keys = set(map(tuple, test_df[cols].round(8).to_numpy()))
             exact_dup = len(train_keys & test_keys)

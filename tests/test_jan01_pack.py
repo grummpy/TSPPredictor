@@ -704,3 +704,57 @@ def test_codex_snapshot_validation_rejects_nonfinite_prices(sample_prices: pd.Da
         res = j.validate_share_price_monotonic_dates(snap)
         assert res["valid"] is False
         assert any("non-finite" in i for i in res["issues"])
+
+
+def test_codex_vectorbt_aligns_labeled_weights(sample_prices: pd.DataFrame) -> None:
+    px = sample_prices.iloc[:60]
+    funds = ["G", "F", "C", "S", "I"]
+    w = pd.DataFrame(0.0, index=px.index, columns=funds)
+    w["C"] = 1.0
+    base = conn.vectorbt_crosscheck(px, w)
+    shuffled_cols = conn.vectorbt_crosscheck(px, w.loc[:, ["C", "F", "G", "S", "I"]])
+    shuffled_rows = conn.vectorbt_crosscheck(px, w.iloc[::-1])
+    assert shuffled_cols["total_return"] == pytest.approx(base["total_return"])
+    assert shuffled_rows["total_return"] == pytest.approx(base["total_return"])
+    assert base["total_return"] == pytest.approx(float(px["C"].iloc[-1] / px["C"].iloc[0] - 1.0))
+    with pytest.raises(ValueError, match="index"):
+        conn.vectorbt_crosscheck(px, w.iloc[:-1])
+
+
+def test_codex_fallback_splitcheck_uses_observation_identity(
+    sample_ml_split: tuple[pd.DataFrame, pd.DataFrame],
+) -> None:
+    from tsppredictor import ml_quality_bridge as bridge
+
+    tr, te = sample_ml_split
+    tr = tr.copy()
+    te = te.copy()
+    tr["c_mom_21"] = (np.arange(len(tr)) % 2).astype(float)
+    te["c_mom_21"] = (np.arange(len(te)) % 2).astype(float)
+    tr["c_rv20"] = 0.1
+    te["c_rv20"] = 0.1
+
+    def gate(train: pd.DataFrame, test: pd.DataFrame) -> dict:
+        res = bridge._fallback_pretrain_gate(
+            train,
+            test,
+            model_name="t",
+            feature_cols=["c_mom_21", "c_rv20"],
+            decision_time_col="decision_date",
+            feature_time_col="feature_date",
+            label_col="label",
+            prob_col="prob",
+            group_col=None,
+            reference_date="2027-01-01",
+            last_obs_date=None,
+            freshness_sla_days=5,
+            min_sample_n=30,
+            max_ece=0.10,
+            leak_threshold=0.95,
+        )
+        return [c for c in res["checks"] if c["module"] == "splitcheck"][0]
+
+    assert gate(tr, te)["status"] == "PASS"
+    leaky = te.copy()
+    leaky.loc[0, "decision_date"] = tr.loc[0, "decision_date"]
+    assert gate(tr, leaky)["status"] == "FAIL"
