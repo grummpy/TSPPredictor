@@ -334,8 +334,16 @@ def catboost_walkforward_challenger(
     y = pd.Series(labels).reset_index(drop=True)
     X_train, y_train = X.iloc[: train_end + 1], y.iloc[: train_end + 1]
     X_test, y_test = X.iloc[test_start:], y.iloc[test_start:]
+    # Drop observations whose forward label is not yet observable (None/NaN), keeping rows aligned.
+    train_labeled = y_train.notna().to_numpy()
+    test_labeled = y_test.notna().to_numpy()
+    excluded_unlabeled = int((~train_labeled).sum() + (~test_labeled).sum())
+    X_train, y_train = X_train.loc[train_labeled], y_train.loc[train_labeled]
+    X_test, y_test = X_test.loc[test_labeled], y_test.loc[test_labeled]
     if len(X_test) == 0:
         raise ValueError("test slice is empty")
+    if len(X_train) == 0:
+        raise ValueError("training slice has no labeled observations")
 
     backend = "sklearn-gbm-fallback"
     try:
@@ -346,6 +354,10 @@ def catboost_walkforward_challenger(
     except ImportError:
         clf = GradientBoostingClassifier(n_estimators=40, max_depth=3, random_state=seed)
 
+    # Training-only median imputation so warm-up NaNs in native feature frames do not break the fallback.
+    medians = X_train.median(numeric_only=True).fillna(0.0)
+    X_train = X_train.fillna(medians)
+    X_test = X_test.fillna(medians)
     clf.fit(X_train, y_train)
     probs = clf.predict_proba(X_test)
     preds = clf.predict(X_test)
@@ -369,6 +381,8 @@ def catboost_walkforward_challenger(
         "test_start": int(test_start),
         "purged_and_embargoed_rows": int(test_start - train_end - 1),
         "test_accuracy": acc,
+        "labeled_test_rows": int(len(X_test)),
+        "excluded_unlabeled_rows": excluded_unlabeled,
         "pretrain_gate_verdict": gate["verdict"],
         "pretrain_gate_backend": gate.get("backend"),
     }

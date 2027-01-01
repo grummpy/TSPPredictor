@@ -758,3 +758,21 @@ def test_codex_fallback_splitcheck_uses_observation_identity(
     leaky = te.copy()
     leaky.loc[0, "decision_date"] = tr.loc[0, "decision_date"]
     assert gate(tr, leaky)["status"] == "FAIL"
+
+
+def test_codex_challenger_drops_unavailable_labels_and_imputes_warmup_nans() -> None:
+    rng = np.random.default_rng(11)
+    n = 160
+    X = pd.DataFrame(
+        {
+            "c_mom_252": rng.normal(0.0, 0.05, size=n),
+            "c_rv20": rng.uniform(0.05, 0.25, size=n),
+        }
+    )
+    X.loc[:20, "c_mom_252"] = np.nan
+    y = pd.Series(np.where(rng.random(n) > 0.5, "C", "G"), dtype=object)
+    y.iloc[-5:] = None
+    res = conn.catboost_walkforward_challenger(X, y, test_start=110)
+    assert res["excluded_unlabeled_rows"] == 5
+    assert res["labeled_test_rows"] == n - 110 - 5
+    assert 0.0 <= res["test_accuracy"] <= 1.0
