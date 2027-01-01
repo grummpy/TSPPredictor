@@ -720,8 +720,10 @@ def inception_aware_fund_comparison(prices: pd.DataFrame) -> dict[str, Any]:
             shaded.append({"fund": str(col), "shade_from": str(earliest.date()), "shade_to": str(first_dt.date())})
     if not inceptions:
         return {"inceptions": {}, "shaded_pre_inception": [], "common_start": None, "metrics": {}}
+    active_cols = list(inceptions.keys())
+    excluded_unlaunched = [str(c) for c in df.columns if str(c) not in inceptions]
     common_start = max(pd.Timestamp(v) for v in inceptions.values())
-    overlap = df.loc[df.index >= common_start].dropna(how="any")
+    overlap = df.loc[df.index >= common_start, active_cols].dropna(how="any")
     metrics: dict[str, dict[str, float]] = {}
     if len(overlap) >= 2:
         dts = pd.DatetimeIndex(overlap.index)
@@ -736,6 +738,7 @@ def inception_aware_fund_comparison(prices: pd.DataFrame) -> dict[str, Any]:
     return {
         "inceptions": inceptions,
         "shaded_pre_inception": shaded,
+        "excluded_unlaunched": excluded_unlaunched,
         "common_start": str(common_start.date()),
         "overlap_sessions": int(len(overlap)),
         "metrics": metrics,

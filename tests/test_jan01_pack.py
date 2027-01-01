@@ -532,3 +532,40 @@ def test_fn9_bootstrap_reports_insufficient_data_for_short_series() -> None:
     assert res["ci90"] == [None, None]
     assert res["ci95"] == [None, None]
     assert res["prob_a_gt_b"] is None
+
+
+def test_imp4_inception_excludes_completely_unlaunched_fund(sample_prices: pd.DataFrame) -> None:
+    df = sample_prices.iloc[:60].copy()
+    df["L 2070"] = np.nan
+    res = j.inception_aware_fund_comparison(df)
+    assert res["excluded_unlaunched"] == ["L 2070"]
+    assert res["overlap_sessions"] == 60
+    assert "C" in res["metrics"]
+
+
+def test_fallback_gate_rejects_nan_probabilities(sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    from tsppredictor.ml_quality_bridge import _fallback_pretrain_gate
+
+    tr, te = sample_ml_split
+    bad_te = te.copy()
+    bad_te["prob"] = np.nan
+    res = _fallback_pretrain_gate(
+        tr,
+        bad_te,
+        model_name="nan-prob-test",
+        feature_cols=["c_mom_21", "c_rv20"],
+        decision_time_col="decision_date",
+        feature_time_col="feature_date",
+        label_col="label",
+        prob_col="prob",
+        group_col=None,
+        reference_date="2026-07-28",
+        last_obs_date=None,
+        freshness_sla_days=5,
+        min_sample_n=30,
+        max_ece=0.10,
+        leak_threshold=0.95,
+    )
+    assert res["verdict"] == "BLOCK"
+    cal = [c for c in res["checks"] if c["module"] == "calibrationcard"][0]
+    assert cal["status"] == "FAIL"

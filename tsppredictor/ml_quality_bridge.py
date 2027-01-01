@@ -226,22 +226,36 @@ def _fallback_pretrain_gate(
     record("samplelabels", h_status, f"n={n_test}", f"Test sample size n={n_test}", {"n": n_test})
 
     if prob_col in test_df.columns and label_col in test_df.columns and n_test > 0:
-        p = np.clip(test_df[prob_col].to_numpy(dtype=float), 1e-6, 1 - 1e-6)
-        y = test_df[label_col].to_numpy(dtype=float)
-        brier_val = float(np.mean((p - y) ** 2))
-        bins = np.linspace(0.0, 1.0, 11)
-        ece = 0.0
-        for lo, hi in zip(bins[:-1], bins[1:]):
-            mask = (p >= lo) & (p <= hi if hi == 1.0 else p < hi)
-            if mask.any():
-                ece += (mask.sum() / n_test) * abs(float(p[mask].mean()) - float(y[mask].mean()))
-        record(
-            "calibrationcard",
-            "PASS" if ece <= max_ece else "FAIL",
-            f"ECE={ece:.4f}, Brier={brier_val:.4f}",
-            f"Calibration ECE={ece:.4f}",
-            {"ece": ece, "brier": brier_val},
-        )
+        p_raw = pd.to_numeric(test_df[prob_col], errors="coerce").to_numpy(dtype=float)
+        y_raw = pd.to_numeric(test_df[label_col], errors="coerce").to_numpy(dtype=float)
+        valid_mask = np.isfinite(p_raw) & np.isfinite(y_raw)
+        missing_count = int((~valid_mask).sum())
+        if missing_count > 0 or int(valid_mask.sum()) == 0:
+            record(
+                "calibrationcard",
+                "FAIL",
+                f"missing={missing_count}",
+                f"Calibration failed: {missing_count} non-finite probability/label observation(s)",
+                {"missing_count": missing_count, "ece": None, "brier": None},
+            )
+        else:
+            p = np.clip(p_raw[valid_mask], 1e-6, 1 - 1e-6)
+            y = y_raw[valid_mask]
+            n_valid = len(y)
+            brier_val = float(np.mean((p - y) ** 2))
+            bins = np.linspace(0.0, 1.0, 11)
+            ece = 0.0
+            for lo, hi in zip(bins[:-1], bins[1:]):
+                mask = (p >= lo) & (p <= hi if hi == 1.0 else p < hi)
+                if mask.any():
+                    ece += (mask.sum() / n_valid) * abs(float(p[mask].mean()) - float(y[mask].mean()))
+            record(
+                "calibrationcard",
+                "PASS" if ece <= max_ece else "FAIL",
+                f"ECE={ece:.4f}, Brier={brier_val:.4f}",
+                f"Calibration ECE={ece:.4f}",
+                {"ece": ece, "brier": brier_val},
+            )
 
     verdict = "BLOCK" if blockers > 0 else ("WARN" if warnings > 0 else "PASS")
     score = max(0, 100 - blockers * 25 - warnings * 10)
