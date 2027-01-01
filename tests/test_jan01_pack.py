@@ -886,3 +886,36 @@ def test_codex_atlas_rejects_mismatched_dates() -> None:
             j.strategy_disagreement_atlas(supplied, {"a": frame, "b": frame})
     with pytest.raises(ValueError, match="atlas dates"):
         j.strategy_disagreement_atlas(dates[:1], {"a": frame.to_numpy(), "b": frame.to_numpy()})
+
+
+def test_codex_bayesian_scenarios_mark_undersampled_funds_unavailable() -> None:
+    returns = pd.DataFrame(
+        {
+            "C": [0.01, -0.02, 0.005, 0.003],
+            "I": [np.nan, np.nan, np.nan, 0.004],
+            "S": [np.nan, np.inf, np.nan, -np.inf],
+        }
+    )
+    res = conn.pymc_bayesian_scenarios(returns, draws=100)
+    assert res["status"] == "partial"
+    assert res["insufficient_data"] is True
+    assert res["unavailable_funds"] == ["I", "S"]
+    assert res["funds"]["I"]["observations"] == 1
+    assert res["funds"]["S"]["observations"] == 0
+    for fund in ("I", "S"):
+        assert res["funds"][fund]["status"] == "unavailable"
+        assert res["funds"][fund]["insufficient_data"] is True
+        for key in ("p05", "p50", "p95", "posterior_mean_daily"):
+            assert res["funds"][fund][key] is None
+    assert res["funds"]["C"] == conn.pymc_bayesian_scenarios(returns[["C"]], draws=100)["funds"]["C"]
+    assert conn.pymc_bayesian_scenarios(returns[["C"]], draws=100)["status"] == "ok"
+    assert conn.pymc_bayesian_scenarios(returns[["I", "S"]], draws=100)["status"] == "unavailable"
+
+
+def test_openfigi_rejects_mismatched_response_length() -> None:
+    response = [{"data": [{"figi": "BBG000000001", "ticker": "ABC"}]}]
+    res = conn.map_openfigi_identifiers(["ABC"], response, lookup_date="2027-01-01")
+    assert res["mappings"][0]["matched"] is True
+    for identifiers in (["ABC", "DEF"], []):
+        with pytest.raises(ValueError, match="one entry per identifier"):
+            conn.map_openfigi_identifiers(identifiers, response, lookup_date="2027-01-01")

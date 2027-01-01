@@ -203,12 +203,23 @@ def pymc_bayesian_scenarios(
     if df.empty:
         raise ValueError("returns must not be empty")
     rng = np.random.default_rng(seed)
-    funds_out: dict[str, dict[str, float]] = {}
+    funds_out: dict[str, dict[str, Any]] = {}
+    unavailable: list[str] = []
     for col in df.columns:
-        x = pd.to_numeric(df[col], errors="coerce").dropna().to_numpy(dtype=float)
+        x = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+        x = x[np.isfinite(x)]
         n = len(x)
         if n < 2:
-            funds_out[str(col)] = {"p05": 0.0, "p50": 0.0, "p95": 0.0, "posterior_mean_daily": 0.0}
+            unavailable.append(str(col))
+            funds_out[str(col)] = {
+                "p05": None,
+                "p50": None,
+                "p95": None,
+                "posterior_mean_daily": None,
+                "status": "unavailable",
+                "insufficient_data": True,
+                "observations": n,
+            }
             continue
         mu0, kappa0, alpha0, beta0 = 0.0, 1.0, 2.0, 1e-4
         xbar = float(np.mean(x))
@@ -227,7 +238,18 @@ def pymc_bayesian_scenarios(
             "p95": float(p95),
             "posterior_mean_daily": float(mu_n),
         }
-    return {"backend": "conjugate-nig", "draws": draws, "horizon": horizon, "funds": funds_out}
+    status = "ok"
+    if unavailable:
+        status = "unavailable" if len(unavailable) == len(df.columns) else "partial"
+    return {
+        "backend": "conjugate-nig",
+        "draws": draws,
+        "horizon": horizon,
+        "funds": funds_out,
+        "status": status,
+        "insufficient_data": bool(unavailable),
+        "unavailable_funds": unavailable,
+    }
 
 
 def riskfolio_constrained_allocation(
@@ -575,6 +597,8 @@ def map_openfigi_identifiers(
     lookup_date: str,
 ) -> dict[str, Any]:
     """Map public fund/proxy identifiers via OpenFIGI response while retaining source and lookup date."""
+    if len(identifiers) != len(response_payload):
+        raise ValueError("OpenFIGI response must contain one entry per identifier")
     mapped: list[dict[str, Any]] = []
     for ident, entry in zip(identifiers, response_payload):
         items = entry.get("data") or []
