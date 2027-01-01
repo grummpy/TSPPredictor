@@ -497,10 +497,12 @@ def bootstrap_paired_strategy_difference(
     if n <= bs:
         return {
             "annualized_diff": point,
-            "ci90": [point, point],
-            "ci95": [point, point],
-            "prob_a_gt_b": float(point > 0),
+            "ci90": [None, None],
+            "ci95": [None, None],
+            "prob_a_gt_b": None,
+            "insufficient_data": True,
             "n_boot": 0,
+            "block_size": int(bs),
         }
     rng = np.random.default_rng(seed)
     # O(n_boot * n_blocks) prefix-sum block bootstrap instead of O(n_boot * n) element gathering

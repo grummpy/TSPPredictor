@@ -331,7 +331,7 @@ def catboost_walkforward_challenger(
     clf.fit(X_train, y_train)
     probs = clf.predict_proba(X_test)
     preds = clf.predict(X_test)
-    acc = float(np.mean(np.asarray(preds) == y_test.to_numpy()))
+    acc = float(np.mean(np.asarray(preds).reshape(-1) == y_test.to_numpy().reshape(-1)))
 
     pos_class = clf.classes_[0]
     train_gate_df = X_train.copy()

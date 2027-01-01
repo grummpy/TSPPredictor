@@ -524,3 +524,11 @@ def test_imp9_workspace_experiment_id_changes_with_contents() -> None:
         "s", signals=[{"fund": "G"}], studies=[{"cagr": 0.08}], paper_trades=[]
     )
     assert r1["experiment_id"] != r2["experiment_id"]
+
+
+def test_fn9_bootstrap_reports_insufficient_data_for_short_series() -> None:
+    res = j.bootstrap_paired_strategy_difference(np.array([0.01, 0.02, -0.01]), np.zeros(3), block_size=21)
+    assert res["insufficient_data"] is True
+    assert res["ci90"] == [None, None]
+    assert res["ci95"] == [None, None]
+    assert res["prob_a_gt_b"] is None
