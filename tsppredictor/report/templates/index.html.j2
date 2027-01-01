@@ -28,6 +28,7 @@
       <p class="advice">{{ not_advice }}</p>
       <p class="muted" id="reproducibility-pin">Seed {{ meta.reproducibility.seed if meta.reproducibility is defined else 0 }}; package {{ meta.reproducibility.package_version if meta.reproducibility is defined else '' }}; lockfile {{ meta.reproducibility.lockfile_sha256[:12] if meta.reproducibility is defined and meta.reproducibility.lockfile_sha256 else 'n/a' }}.</p>
       <p id="provenance-badge" class="badge muted" aria-live="polite">Build provenance: checking.</p>
+      <p id="snapshot-age" class="badge muted" aria-live="polite" data-as-of="{{ today.data_as_of }}">Snapshot age: checking.</p>
       <form class="card-search" role="search" onsubmit="return false">
         <label for="card-search-input">Search this report</label>
         <input id="card-search-input" type="search" autocomplete="off" placeholder="for example: seasonality, lag, journal">
@@ -38,6 +39,26 @@
         <h1>Today</h1>
         {% include "reflection.html.j2" %}
         <p class="muted">Share prices through {{ today.data_as_of }}. Signal date {{ today.signal_date }}.</p>
+        <article class="card" id="data-drift">
+          <h2>Data drift</h2>
+          {% set drift = meta.price_profile_flags or [] %}
+          {% if drift %}
+          <p>{{ drift|length }} price-profile flag{{ "s" if drift|length != 1 }} against the acknowledged profile.</p>
+          <ul>{% for line in (meta.price_profile or {}).explanations or [] %}<li>{{ line }}</li>{% endfor %}</ul>
+          {% else %}
+          <p>No price-profile flags. The data looks like the acknowledged profile.</p>
+          {% endif %}
+          <p><a href="addons/data-drift.html">Review or acknowledge flags</a></p>
+        </article>
+        <article class="card" id="addons">
+          <h2>Lab add-ons</h2>
+          <ul>
+            <li><a href="addons/profile-timeline.html">Profile timeline</a></li>
+            <li><a href="addons/gpr-spikes.html">GPR spike explorer</a></li>
+            <li><a href="addons/rate-rise-atlas.html">Rate-rise window atlas (G versus F)</a></li>
+            <li><a href="addons/study-caveats.html">Study caveat panel</a></li>
+          </ul>
+        </article>
         <details class="card reflection-model">
           <summary>Technical research: experimental model snapshot</summary>
           <p class="muted">A historical research output, not a recommended transfer.</p>
