@@ -178,9 +178,15 @@ def _align_probability_inputs(
         if len(value.index) != len(index) or set(value.index) != set(index):
             raise ValueError("all model probability DataFrames must have the same sessions")
 
-    if dates is not None and index is not None and len(dates) == len(index) and dates.is_unique:
-        if set(index) == set(dates):
-            index = dates
+    if dates is not None and index is not None:
+        if (
+            len(dates) != len(index)
+            or not dates.is_unique
+            or dates.hasnans
+            or set(index) != set(dates)
+        ):
+            raise ValueError("atlas dates must match the labeled probability sessions exactly")
+        index = dates
 
     aligned: dict[str, np.ndarray] = {}
     for name in names:
@@ -801,7 +807,7 @@ def inception_aware_fund_comparison(prices: pd.DataFrame) -> dict[str, Any]:
             metrics[str(col)] = {
                 "cagr": float(cagr(s / s[0], dts)),
                 "max_drawdown": float(max_drawdown(s / s[0])[0]),
-                "sharpe": float(sharpe_vs(rets, np.zeros_like(rets))),
+                "sharpe": float(sharpe_vs(np.concatenate(([0.0], rets)), np.zeros(len(rets) + 1))),
             }
     return {
         "inceptions": inceptions,
@@ -1132,6 +1138,8 @@ def strategy_disagreement_atlas(
     idx = pd.DatetimeIndex(dates)
     aligned = _align_probability_inputs(probabilities, dates=idx)
     stats = measure_model_disagreement(aligned)
+    if len(idx) != stats["sessions"]:
+        raise ValueError("atlas dates must have one entry per probability session")
     names = stats["models"]
     entries: list[dict[str, Any]] = []
     for i in range(stats["sessions"]):

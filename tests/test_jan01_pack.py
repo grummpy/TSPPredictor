@@ -859,3 +859,30 @@ def test_codex_disagreement_aligns_labeled_probability_frames() -> None:
     wrong_funds = b.rename(columns={"I": "X"})
     with pytest.raises(ValueError, match="same fund columns"):
         j.measure_model_disagreement({"a": a, "b": wrong_funds})
+
+
+def test_codex_fund_sharpe_includes_first_overlap_return() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=4)
+    prices = pd.DataFrame({"C": [10.0, 12.0, 12.12, 11.8776]}, index=dates)
+    returns = np.array([0.2, 0.01, -0.02])
+    expected = float(np.mean(returns) / np.std(returns, ddof=1) * np.sqrt(252))
+    res = j.inception_aware_fund_comparison(prices)
+    assert res["metrics"]["C"]["sharpe"] == pytest.approx(expected)
+
+
+def test_codex_atlas_rejects_mismatched_dates() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=2)
+    frame = pd.DataFrame(
+        [[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0]],
+        index=dates,
+        columns=["G", "F", "C", "S", "I"],
+    )
+    for supplied in (
+        pd.bdate_range("2027-02-01", periods=2),
+        dates[:1],
+        pd.DatetimeIndex([dates[0], dates[0]]),
+    ):
+        with pytest.raises(ValueError, match="atlas dates"):
+            j.strategy_disagreement_atlas(supplied, {"a": frame, "b": frame})
+    with pytest.raises(ValueError, match="atlas dates"):
+        j.strategy_disagreement_atlas(dates[:1], {"a": frame.to_numpy(), "b": frame.to_numpy()})
