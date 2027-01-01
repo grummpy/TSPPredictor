@@ -1071,3 +1071,26 @@ def test_codex_sktime_aligns_labeled_publication_dates() -> None:
         conn.sktime_publication_safe_forecast(s, available_dates=mismatched, as_of="2026-04-01")
     with pytest.raises(ValueError, match="one entry"):
         conn.sktime_publication_safe_forecast(s, available_dates=published.iloc[:2], as_of="2026-04-01")
+
+def test_codex_challenger_aligns_labeled_outcomes() -> None:
+    rng = np.random.default_rng(23)
+    n = 150
+    dates = pd.bdate_range("2025-01-01", periods=n)
+    values = rng.normal(size=n)
+    X = pd.DataFrame({"signal": values}, index=dates)
+    y = pd.Series(np.where(values + rng.normal(size=n) > 0, "C", "G"), index=dates, dtype=object)
+    y.iloc[-3:] = None
+    expected = conn.catboost_walkforward_challenger(X, y, test_start=100)
+    for supplied in (y.iloc[::-1], y.to_numpy(), pd.Series(y.to_numpy(), dtype=object)):
+        actual = conn.catboost_walkforward_challenger(X, supplied, test_start=100)
+        assert actual == expected
+
+    mismatched = y.copy()
+    mismatched.index = pd.bdate_range("2020-01-01", periods=n)
+    with pytest.raises(ValueError, match="challenger label index"):
+        conn.catboost_walkforward_challenger(X, mismatched, test_start=100)
+
+    duplicate = y.copy()
+    duplicate.index = pd.DatetimeIndex([dates[0]] * n)
+    with pytest.raises(ValueError, match="challenger label index"):
+        conn.catboost_walkforward_challenger(X, duplicate, test_start=100)

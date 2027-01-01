@@ -353,7 +353,23 @@ def catboost_walkforward_challenger(
     if train_end < 10:
         raise ValueError(f"purged train_end={train_end} is too small for training")
     X = features.reset_index(drop=True)
-    y = pd.Series(labels).reset_index(drop=True)
+    aligned_labels = pd.Series(labels)
+    if len(aligned_labels) != len(features):
+        raise ValueError("challenger labels must have one entry per feature row")
+    if isinstance(labels, pd.Series) and not labels.index.equals(features.index):
+        label_index = labels.index
+        feature_index = features.index
+        same_labels = len(label_index) == len(feature_index) and set(label_index) == set(feature_index)
+        default_positional = (
+            isinstance(label_index, pd.RangeIndex)
+            and label_index.equals(pd.RangeIndex(len(labels)))
+            and not same_labels
+        )
+        if not default_positional:
+            if not label_index.is_unique or not feature_index.is_unique or not same_labels:
+                raise ValueError("challenger label index must match the feature index exactly")
+            aligned_labels = labels.reindex(feature_index)
+    y = aligned_labels.reset_index(drop=True)
     X_train, y_train = X.iloc[: train_end + 1], y.iloc[: train_end + 1]
     X_test, y_test = X.iloc[test_start:], y.iloc[test_start:]
     # Drop observations whose forward label is not yet observable (None/NaN), keeping rows aligned.
