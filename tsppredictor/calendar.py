@@ -240,3 +240,63 @@ class TSPCalendar:
         if isinstance(d, pd.Timestamp):
             d = d.date()
         return self._index[d]
+
+    def shift_business_days(self, d: date, n: int) -> date:
+        """Move ``n`` TSP business days forward (n>0) or backward (n<0)."""
+        if isinstance(d, pd.Timestamp):
+            d = d.date()
+        if n == 0:
+            return d if self.is_business_day(d) else self.next_business_day(d)
+        cursor = d
+        step = 1 if n > 0 else -1
+        remaining = abs(int(n))
+        while remaining:
+            if step > 0:
+                cursor = self.next_business_day(cursor)
+            else:
+                prev = self.previous_business_day(cursor)
+                if prev is None:
+                    raise ValueError("no earlier TSP business day")
+                cursor = prev
+            remaining -= 1
+        return cursor
+
+
+def noon_cutoff_countdown(now: datetime, calendar: TSPCalendar) -> dict:
+    """Exact time remaining until the next 12:00 PM ET TSP IFT cutoff.
+
+    Uses the share-price calendar (and its projected holidays) so weekends and
+    TSP closures do not count as cutoff days. Educational timing only.
+    """
+    if now.tzinfo is None:
+        aware = now.replace(tzinfo=ET)
+    else:
+        aware = now.astimezone(ET)
+    day = aware.date()
+    noon = datetime(day.year, day.month, day.day, 12, 0, 0, tzinfo=ET)
+    if calendar.is_business_day(day) and aware < noon:
+        cutoff_at = noon
+        posting = day
+    else:
+        nxt = calendar.next_business_day(day)
+        cutoff_at = datetime(nxt.year, nxt.month, nxt.day, 12, 0, 0, tzinfo=ET)
+        posting = nxt
+    remaining = cutoff_at - aware
+    seconds = max(0, int(remaining.total_seconds()))
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    return {
+        "now_et": aware.isoformat(),
+        "cutoff_at": cutoff_at.isoformat(),
+        "posting_date": posting.isoformat(),
+        "seconds_remaining": seconds,
+        "hours": hours,
+        "minutes": minutes,
+        "seconds": secs,
+        "business_day": calendar.is_business_day(day),
+        "projected": calendar.is_projected(posting),
+        "label": (
+            f"{hours}h {minutes}m {secs}s until the {cutoff_at:%Y-%m-%d} noon ET cutoff "
+            f"(posts {posting.isoformat()})."
+        ),
+    }
