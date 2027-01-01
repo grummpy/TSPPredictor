@@ -1054,3 +1054,20 @@ def test_codex_atlas_aligns_mixed_labeled_and_positional_inputs() -> None:
     assert result["atlas"][0]["picks"] == {"a": "F", "b": "F"}
     assert result["unanimous_rate"] == 1.0
     assert result["atlas"][0]["jsd"] == pytest.approx(0.0)
+
+def test_codex_sktime_aligns_labeled_publication_dates() -> None:
+    idx = pd.to_datetime(["2026-01-01", "2026-02-01", "2026-03-01"])
+    s = pd.Series([1.0, 1.1, 99.0], index=idx)
+    published = pd.Series(pd.to_datetime(["2026-01-01", "2026-02-01", "2026-07-01"]), index=idx)
+    expected = conn.sktime_publication_safe_forecast(s.iloc[:2], as_of="2026-04-01")
+    for available in (published, published.iloc[::-1], list(published), pd.Series(list(published))):
+        result = conn.sktime_publication_safe_forecast(s, available_dates=available, as_of="2026-04-01")
+        assert result["observations_used"] == 2
+        assert result["forecast"] == pytest.approx(expected["forecast"])
+
+    mismatched = published.copy()
+    mismatched.index = pd.to_datetime(["2025-01-01", "2025-02-01", "2025-03-01"])
+    with pytest.raises(ValueError, match="available_dates labels"):
+        conn.sktime_publication_safe_forecast(s, available_dates=mismatched, as_of="2026-04-01")
+    with pytest.raises(ValueError, match="one entry"):
+        conn.sktime_publication_safe_forecast(s, available_dates=published.iloc[:2], as_of="2026-04-01")

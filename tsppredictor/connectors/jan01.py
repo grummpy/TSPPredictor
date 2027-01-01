@@ -441,8 +441,25 @@ def sktime_publication_safe_forecast(
         cutoff = pd.Timestamp(as_of)
         if available_dates is not None:
             avail = pd.to_datetime(available_dates)
+            if len(avail) != len(s):
+                raise ValueError("available_dates must have one entry per observation")
+            if isinstance(available_dates, pd.Series) and not available_dates.index.equals(s.index):
+                labels = available_dates.index
+                default_positional = (
+                    isinstance(labels, pd.RangeIndex)
+                    and labels.equals(pd.RangeIndex(len(available_dates)))
+                    and not (s.index.is_unique and set(labels) == set(s.index))
+                )
+                if not default_positional:
+                    if (
+                        not labels.is_unique
+                        or not s.index.is_unique
+                        or set(labels) != set(s.index)
+                    ):
+                        raise ValueError("available_dates labels must match the series index exactly")
+                    avail = avail.reindex(s.index)
             mask = avail <= cutoff
-            s = s.loc[mask.to_numpy()]
+            s = s.loc[np.asarray(mask, dtype=bool)]
         elif isinstance(s.index, pd.DatetimeIndex):
             s = s.loc[s.index <= cutoff]
         else:
