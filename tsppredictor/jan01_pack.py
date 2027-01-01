@@ -14,6 +14,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -338,19 +339,20 @@ def identify_drawdown_underwater_periods(equity: pd.Series | np.ndarray) -> list
     else:
         vals = np.asarray(equity, dtype=float)
         idx = list(range(len(vals)))
-    if len(vals) == 0:
+    first = next((i for i, value in enumerate(vals) if np.isfinite(value)), None)
+    if first is None:
         return []
     episodes: list[dict[str, Any]] = []
-    peak_val = float(vals[0])
-    peak_i = 0
+    peak_val = float(vals[first])
+    peak_i = first
     in_dd = False
     trough_val = peak_val
-    trough_i = 0
+    trough_i = first
 
     def _fmt(k: Any) -> Any:
         return str(pd.Timestamp(k).date()) if isinstance(k, pd.Timestamp | datetime) else k
 
-    for i in range(1, len(vals)):
+    for i in range(first + 1, len(vals)):
         v = float(vals[i])
         if not np.isfinite(v):
             continue
@@ -761,6 +763,12 @@ def embargo_boundary_explorer(
     return {"folds": folds, "html": timeline_html}
 
 
+@lru_cache(maxsize=4)
+def _cached_snapshot_calendar(path: str, mtime_ns: int, size: int, project_years: int) -> TSPCalendar:
+    dates = pd.read_csv(path, usecols=["Date"])["Date"]
+    return TSPCalendar(pd.DatetimeIndex(pd.to_datetime(dates)), project_years=project_years)
+
+
 def noon_cutoff_two_account_view(
     request_day: str,
     target: str | Mapping[str, float],
@@ -769,11 +777,30 @@ def noon_cutoff_two_account_view(
     uniformed_prior_used: int = 0,
     civilian_current: str | Mapping[str, float] = "C",
     uniformed_current: str | Mapping[str, float] = "C",
+    calendar: TSPCalendar | None = None,
 ) -> dict[str, Any]:
     """Improvement #3: Separate civilian & uniformed posting outcomes before vs after noon ET."""
     day = pd.Timestamp(request_day).date()
     anchor = (pd.Timestamp(day) - pd.Timedelta(days=7)).date()
-    cal = TSPCalendar([anchor])
+    if calendar is not None:
+        cal = calendar
+    else:
+        from tsppredictor.paths import snapshot_dir
+
+        try:
+            path = snapshot_dir() / "tsp_daily_share_prices.csv"
+            stat = path.stat()
+        except FileNotFoundError:
+            cal = TSPCalendar([anchor])
+        else:
+            cal = _cached_snapshot_calendar(str(path), stat.st_mtime_ns, stat.st_size, 2)
+            if day < cal.first:
+                # No observed calendar exists before the bundled snapshot begins.
+                cal = TSPCalendar([anchor])
+            elif day >= cal.last and day.year + 1 > cal.last.year + 2:
+                cal = _cached_snapshot_calendar(
+                    str(path), stat.st_mtime_ns, stat.st_size, max(2, day.year - cal.last.year + 1)
+                )
     before_dt = datetime(day.year, day.month, day.day, 11, 30, tzinfo=ET)
     after_dt = datetime(day.year, day.month, day.day, 12, 5, tzinfo=ET)
     results: dict[str, dict[str, Any]] = {}

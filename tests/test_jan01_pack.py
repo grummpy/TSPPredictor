@@ -998,3 +998,37 @@ def test_codex_fallback_gate_rejects_out_of_range_probabilities(
     assert cal["status"] == "FAIL"
     assert cal["raw"]["out_of_range_count"] == 1
     assert cal["raw"]["ece"] is None
+
+
+def test_drawdown_starts_at_first_finite_observation() -> None:
+    for prefix in ([np.nan], [np.nan, np.inf, -np.inf]):
+        values = prefix + [1.0, 0.8, 1.1]
+        eps = j.identify_drawdown_underwater_periods(np.array(values))
+        assert len(eps) == 1
+        k = len(prefix)
+        assert eps[0]["start"] == k
+        assert eps[0]["trough"] == k + 1
+        assert eps[0]["recovery"] == k + 2
+        assert eps[0]["depth"] == pytest.approx(-0.2)
+    assert j.identify_drawdown_underwater_periods(pd.Series([np.nan, np.inf, -np.inf])) == []
+    assert j.identify_drawdown_underwater_periods(np.array([])) == []
+
+
+def test_noon_cutoff_uses_observed_and_explicit_calendars() -> None:
+    from tsppredictor.calendar import TSPCalendar
+
+    closed = j.noon_cutoff_two_account_view("2025-01-09", "S")
+    for account in closed["accounts"].values():
+        assert {v["posting_date"] for v in account.values()} == {"2025-01-10"}
+
+    custom = TSPCalendar(pd.DatetimeIndex(["2025-01-08", "2025-01-13"]))
+    explicit = j.noon_cutoff_two_account_view("2025-01-10", "S", calendar=custom)
+    for account in explicit["accounts"].values():
+        assert {v["posting_date"] for v in account.values()} == {"2025-01-13"}
+
+    future = j.noon_cutoff_two_account_view("2035-01-09", "S")
+    assert future["accounts"]["civilian"]["before_noon_et"]["posting_date"] == "2035-01-09"
+    assert future["accounts"]["civilian"]["after_noon_et"]["posting_date"] == "2035-01-10"
+
+    before_snapshot = j.noon_cutoff_two_account_view("2001-01-09", "S")
+    assert before_snapshot["accounts"]["civilian"]["before_noon_et"]["posting_date"] == "2001-01-09"
