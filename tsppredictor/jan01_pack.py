@@ -143,7 +143,7 @@ def estimate_inflation_adjusted_balance(
     if first_valid.empty:
         raise ValueError("no CPI values were available on or before the series dates")
     base_cpi = float(first_valid.iloc[0])
-    merged["cpi_asof"] = merged["cpi_asof"].fillna(base_cpi)
+    # Preserve NaN for dates preceding the earliest published CPI observation (no backfill lookahead)
     merged["deflator"] = base_cpi / merged["cpi_asof"]
     merged["real_balance"] = merged["nominal"] * merged["deflator"]
     return merged.set_index("date")
@@ -896,9 +896,25 @@ def unified_research_lab_workspace(
     as_of: str = "2027-01-01",
 ) -> dict[str, Any]:
     """Improvement #9: Merge signal explanations, study comparison, model cards, and paper trades."""
+    data_digest = ""
+    if train_df is not None or test_df is not None:
+        parts = []
+        if train_df is not None:
+            parts.append(train_df.to_csv(index=False))
+        if test_df is not None:
+            parts.append(test_df.to_csv(index=False))
+        data_digest = hashlib.sha256("\n--\n".join(parts).encode("utf-8")).hexdigest()[:16]
     fingerprint = json.dumps(
-        {"study": study_name, "as_of": as_of, "n_signals": len(signals), "n_studies": len(studies)},
+        {
+            "study": study_name,
+            "as_of": as_of,
+            "signals": list(signals),
+            "studies": list(studies),
+            "paper_trades": list(paper_trades),
+            "data_digest": data_digest,
+        },
         sort_keys=True,
+        default=str,
     )
     experiment_id = f"exp-{hashlib.sha256(fingerprint.encode('utf-8')).hexdigest()[:12]}"
     gate = None
@@ -1121,7 +1137,9 @@ def inflation_decade_explorer(
             continue
         dec_out: dict[str, dict[str, float]] = {}
         for fund in FUNDS:
-            adj = estimate_inflation_adjusted_balance(sub[fund], cpi)
+            adj = estimate_inflation_adjusted_balance(sub[fund], cpi).dropna(subset=["real_balance"])
+            if len(adj) < 2:
+                continue
             nom_ret = float(adj["nominal"].iloc[-1] / adj["nominal"].iloc[0] - 1.0)
             real_ret = float(adj["real_balance"].iloc[-1] / adj["real_balance"].iloc[0] - 1.0)
             dec_out[fund] = {

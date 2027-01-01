@@ -504,3 +504,23 @@ def test_riskfolio_drawdown_includes_initial_capital() -> None:
     rets = pd.DataFrame({"A": [-0.10] * 5, "B": [-0.10] * 5})
     res = conn.riskfolio_constrained_allocation(rets, max_vol=0.50, max_weight=1.0)
     assert res["historical_max_drawdown"] == pytest.approx(0.9**5 - 1.0, abs=1e-6)
+
+
+def test_fn3_cpi_preserves_nan_before_first_publication(sample_prices: pd.DataFrame) -> None:
+    late_cpi = pd.DataFrame(
+        {"available_date": pd.to_datetime(["2020-02-01", "2020-03-01"]), "cpi": [250.0, 255.0]}
+    )
+    adj = j.estimate_inflation_adjusted_balance(sample_prices["C"].iloc[:40], late_cpi)
+    before = adj.loc[adj.index < pd.Timestamp("2020-02-01")]
+    assert before["cpi_asof"].isna().all()
+    assert before["real_balance"].isna().all()
+
+
+def test_imp9_workspace_experiment_id_changes_with_contents() -> None:
+    r1 = j.unified_research_lab_workspace(
+        "s", signals=[{"fund": "C"}], studies=[{"cagr": 0.08}], paper_trades=[]
+    )
+    r2 = j.unified_research_lab_workspace(
+        "s", signals=[{"fund": "G"}], studies=[{"cagr": 0.08}], paper_trades=[]
+    )
+    assert r1["experiment_id"] != r2["experiment_id"]

@@ -109,6 +109,7 @@ def run_tsp_pretrain_gate(
         feature_time_col=feature_time_col,
         label_col=label_col,
         prob_col=prob_col,
+        group_col=group_col,
         reference_date=reference_date,
         last_obs_date=last_obs_date,
         freshness_sla_days=freshness_sla_days,
@@ -128,6 +129,7 @@ def _fallback_pretrain_gate(
     feature_time_col: str,
     label_col: str,
     prob_col: str,
+    group_col: str | None,
     reference_date: str,
     last_obs_date: str | None,
     freshness_sla_days: int,
@@ -170,16 +172,24 @@ def _fallback_pretrain_gate(
             {"ok": bad == 0, "violations": bad},
         )
 
-    if cols:
-        train_keys = set(map(tuple, train_df[cols].round(8).to_numpy()))
-        test_keys = set(map(tuple, test_df[cols].round(8).to_numpy()))
-        exact_dup = len(train_keys & test_keys)
+    if cols or group_col:
+        exact_dup = 0
+        if cols:
+            train_keys = set(map(tuple, train_df[cols].round(8).to_numpy()))
+            test_keys = set(map(tuple, test_df[cols].round(8).to_numpy()))
+            exact_dup = len(train_keys & test_keys)
+        group_overlap = 0
+        if group_col and group_col in train_df.columns and group_col in test_df.columns:
+            group_overlap = len(set(train_df[group_col].dropna()) & set(test_df[group_col].dropna()))
+        split_bad = exact_dup > 0 or group_overlap > 0
         record(
             "splitcheck",
-            "FAIL" if exact_dup > 0 else "PASS",
-            f"exact_dup={exact_dup}",
-            "Clean train/test split" if exact_dup == 0 else f"Found {exact_dup} overlapping feature rows",
-            {"exact_duplicates": exact_dup},
+            "FAIL" if split_bad else "PASS",
+            f"exact_dup={exact_dup}, group_overlap={group_overlap}",
+            "Clean train/test split"
+            if not split_bad
+            else f"Train/test leakage detected (exact={exact_dup}, group_overlap={group_overlap})",
+            {"exact_duplicates": exact_dup, "group_overlap": group_overlap},
         )
 
     if label_col in train_df.columns and cols:
