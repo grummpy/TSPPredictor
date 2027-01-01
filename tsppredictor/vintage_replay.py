@@ -35,9 +35,14 @@ def replay(snap=None, first_print=None) -> dict:
         return {"available": False, "connector_enabled": enabled(), "gap_report": gap,
                 "message": "No cached ALFRED first prints. Set FRED_API_KEY and run `tsp update --alfred --skip-tsp`.",
                 "setup_hint": _setup_hint(), "not_advice": NOT_ADVICE}
+    from tsppredictor.dec26_pack import gate_bls_as_of
+
+    as_of = pd.Timestamp(snap.daily.index.max()).date()
+    gated_revised = gate_bls_as_of(snap.bls, as_of)
+    gated_first = gate_bls_as_of(apply_first_print(snap.bls, first_print), as_of)
     px = monthly_price_index(snap.monthly)
-    revised = build_monthly_features(snap.monthly, snap.h15, snap.bls, snap.gpr_monthly)
-    first = build_monthly_features(snap.monthly, snap.h15, apply_first_print(snap.bls, first_print), snap.gpr_monthly)
+    revised = build_monthly_features(snap.monthly, snap.h15, gated_revised, snap.gpr_monthly)
+    first = build_monthly_features(snap.monthly, snap.h15, gated_first, snap.gpr_monthly)
     rows = []
     for rule_id in RULES:
         a = drift_vs_constant(rule_id, revised, px)

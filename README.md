@@ -193,6 +193,10 @@ Events belong in `data/snapshot/events.csv` with a unique `event_id`, a `categor
 
 The component sheet used for color, badges, the gauge, and the explanation card is `docs/ui-art-reference.jpg`. The transfer meter in the app shows two unrestricted transfers and then G-only. It does not show a six-transfer budget.
 
+## Dec 26 additions
+
+See `docs/DEC26_IDEA_PACK.md`. In short: CLI startup rechecks `data/snapshot/MANIFEST.csv` hashes; backtests still enforce the two-IFT monthly limit and now audit that quota; `tsp dec26-addons` writes the offline desks; `tsp lookahead-leak` poisons future prices and checks that past features do not move. Optional Dec 26 connectors stay off until `enabled=True`.
+
 ## Offline research lab
 
 The research lab is separate from the forecast dashboard. It uses selected
