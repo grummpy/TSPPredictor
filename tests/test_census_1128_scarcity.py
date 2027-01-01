@@ -13,6 +13,6 @@ def test_scarcity_label_matches_the_5pct_quantile():
     out = scarcity_upper_bound(raw, held, rets)
     assert out["worst_5pct_sessions"] == 5
     assert out["quantile"] == 0.05
-    assert "worst_decile_sessions" not in out
+    assert out["worst_decile_sessions"] == out["worst_5pct_sessions"]  # alias kept for dec03 caller
     assert "decile" not in out["note"]
     assert out["of_which_limit_kept_more_g"] == 5

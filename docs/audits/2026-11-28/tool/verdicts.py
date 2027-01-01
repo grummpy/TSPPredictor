@@ -13,7 +13,7 @@ OV = {}
 
 
 def ov(repo, census, file, lines, verdict, detail, reason):
-    for ln in (lines if isinstance(lines, (list, tuple)) else [lines]):
+    for ln in (lines if isinstance(lines, list | tuple) else [lines]):
         OV[(repo, census, file, ln)] = (verdict, detail, reason)
 
 
@@ -25,15 +25,15 @@ ov("NOVA", "12.1", "app/shared/dispatch.mjs", 66, "ok", "single-decode",
 
 # 12.3 Timestamp Filename
 NA_TS = "timestamp is a record field or display value, not part of an output filename"
-for f, l in [("diagnostics-store.js", 8), ("main.js", 424), ("main.js", 1979), ("main.js", 2370), ("main.js", 2513), ("main.js", 2894),
+for f, ln in [("diagnostics-store.js", 8), ("main.js", 424), ("main.js", 1979), ("main.js", 2370), ("main.js", 2513), ("main.js", 2894),
              ("project-store.js", 28), ("renderer.js", 101), ("renderer.js", 376), ("retrieval-provenance.js", 3), ("workspace-experience.js", 12),
              ("scripts/media-auto-art-eval.js", 43), ("scripts/media-auto-art-eval.js", 52), ("scripts/run-agent-20-local-smoke.js", 168),
              ("training-data.js", 65), ("conversation-store.js", 29)]:
-    ov("MC", "12.3", f, l, "NOT_APPLICABLE", "not a filename", NA_TS)
+    ov("MC", "12.3", f, ln, "NOT_APPLICABLE", "not a filename", NA_TS)
 ov("NOVA", "12.3", "addons/caption-burner/index.mjs", 9, "NOT_APPLICABLE", "not a filename", "SRT cue timestamps inside the file body")
-for f, l in [("app/backend/app/services/recovery_addons_service.py", 84), ("scripts/update-and-restart.sh", 16),
+for f, ln in [("app/backend/app/services/recovery_addons_service.py", 84), ("scripts/update-and-restart.sh", 16),
              ("scripts/update_build_manifest.py", 2), ("scripts/update_build_manifest.py", 41)]:
-    ov("HUD", "12.3", f, l, "NOT_APPLICABLE", "not a filename", NA_TS)
+    ov("HUD", "12.3", f, ln, "NOT_APPLICABLE", "not a filename", NA_TS)
 ov("MC", "12.3", "document-generator.js", [114, 125], "fixed", "collision-safe (counter + exclusive create)",
    "Name had one-second resolution plus the title, so two Word/PDF exports with the same title in the same second silently replaced the first. Now opens with 'wx' and adds -2, -3... on EEXIST.")
 ov("MC", "12.3", "commander-nova.js", 59, "accepted", "ms + pose + seed",
@@ -45,10 +45,10 @@ ov("MC", "12.3", "productivity-artifacts.js", [43, 55, 59], "accepted", "ms + ti
 ov("MC", "12.3", "project-store.js", 48, "accepted", "exists-check + ms fallback", "Only used when the plain name already exists; ms suffix on the fallback.")
 ov("MC", "12.3", "main.js", [2464, 2484], "NOT_APPLICABLE", "save-dialog default", "Default name in the OS save dialog; the dialog itself asks before replacing a file.")
 ov("MC", "12.3", "scripts/run-p2-assessment.js", 3, "accepted", "ms ISO stamp", "Manual dev script, run one at a time.")
-for f, l in [("scripts/live-detail-controls-readiness.js", 15), ("scripts/live-faceid-readiness.js", 17), ("scripts/live-identity-benchmark.js", 24),
+for f, ln in [("scripts/live-detail-controls-readiness.js", 15), ("scripts/live-faceid-readiness.js", 17), ("scripts/live-identity-benchmark.js", 24),
              ("scripts/live-openpose-readiness.js", 20), ("scripts/live-pose-extractor-readiness.js", 18), ("scripts/live-remacri-readiness.js", 14),
              ("scripts/live-structure-controls-readiness.js", 15)]:
-    ov("MC", "12.3", f, l, "accepted", "ms upload name (overwrite=true)",
+    ov("MC", "12.3", f, ln, "accepted", "ms upload name (overwrite=true)",
        "ComfyUI upload sends overwrite=true, so a same-millisecond collision would replace the input; these are manual readiness scripts run one at a time.")
 ov("MC", "12.3", "scripts/install-downloaded-sdxl-assets.ps1", 96, "accepted", "seconds stamp", "Manual one-off installer manifest.")
 ov("MC", "12.3", "scripts/install-sdxl-model.ps1", 10, "accepted", "seconds stamp", "Manual one-off installer backup of an invalid model file.")
@@ -69,8 +69,8 @@ ov("HUD", "12.4", "app/backend/app/services/asset_register_service.py", 198, "NO
    "threading.Lock in one server process, not a mkdir/file lock.")
 
 # 12.9 Unbounded Memory
-def b(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.9", f, l, verdict, detail, reason)
+def b(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.9", f, ln, verdict, detail, reason)
 LOCAL = "function-local working list; freed when the call returns"
 b("MC", "long-report.js", 131, "NOT_APPLICABLE", "local", LOCAL)
 b("MC", "main.js", 603, "NOT_APPLICABLE", "local", LOCAL)
@@ -82,10 +82,10 @@ b("MC", "workflow-registry.js", 29, "NOT_APPLICABLE", "local", LOCAL)
 b("MC", "scripts/run-canonical-scorecard-parity.py", 18, "NOT_APPLICABLE", "script", "one-shot script results list; process exits")
 b("MC", "renderer.js", [117, 543], "NOT_APPLICABLE", "replaced whole", "reassigned wholesale from a fresh server response")
 b("MC", "three-scene.js", 9, "NOT_APPLICABLE", "fixed table", "fixed texture table built once")
-for f, l in [("main.js", 37), ("main.js", 175), ("main.js", 198), ("main.js", 200), ("main.js", 205), ("main.js", 358), ("main.js", 363), ("main.js", 1996),
+for f, ln in [("main.js", 37), ("main.js", 175), ("main.js", 198), ("main.js", 200), ("main.js", 205), ("main.js", 358), ("main.js", 363), ("main.js", 1996),
              ("agent-execution-control.js", 11), ("agent-execution-control.js", 12), ("agent-media-approval.js", 29), ("agent-preview-guidance.js", 10),
              ("media-prompt-provenance.js", 101), ("src/providers/session-consent.js", 7)]:
-    b("MC", f, l, "ok", "bounded by live work", "entries are deleted when the job/session/consent finishes; size tracks concurrent work, not history")
+    b("MC", f, ln, "ok", "bounded by live work", "entries are deleted when the job/session/consent finishes; size tracks concurrent work, not history")
 b("MC", "main.js", 359, "ok", "bounded by live work", "standby queue drains as jobs start")
 b("MC", "credential-store.js", 4, "ok", "bounded by key set", "keyed by a fixed set of provider credential names")
 b("MC", "nova-lora-bench.js", 187, "accepted", "per-host catalog", "one entry per ComfyUI host per bench process; worst case = number of hosts")
@@ -109,8 +109,8 @@ b("HUD", "app/backend/app/services/connector_service.py", 31, "ok", "bounded by 
 b("TSP", "tsppredictor/calendar.py", 65, "accepted", "one set per year", "keyed by calendar year (about 11 holidays each); worst case = distinct years queried, a few dozen")
 
 # 12.10 Label Truth
-def lt(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.10", f, l, verdict, detail, reason)
+def lt(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.10", f, ln, verdict, detail, reason)
 lt("TSP", "tsppredictor/studies.py", [435, 439, 442], "fixed", "renamed: worst_decile -> worst 5%",
    "Code selects sessions at or below the 0.05 quantile (worst 5%), but the key and note said worst decile. Key renamed to worst_5pct_sessions, note corrected, quantile recorded in the output; no in-repo reader used the old key.")
 lt("TSP", "tsppredictor/connectors/profiling.py", [43, 44, 46, 47], "fixed", "renamed: z-fold -> z**(1/4)-fold",
@@ -183,8 +183,8 @@ lt("TSP", "tsppredictor/studies.py", [270, 276, 283, 284], "ok", "confirmed", "b
 lt("TSP", "tsppredictor/build.py", [235, 803], "ok", "confirmed", "point_estimate_below is excess_cagr < 0")
 
 # 12.6 Naive Time
-def nt(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.6", f, l, verdict, detail, reason)
+def nt(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.6", f, ln, verdict, detail, reason)
 nt("HUD", "app/backend/app/services/life_service.py", 25, "fixed", "host zone -> settings zone (America/New_York)",
    "_today() used the host clock's zone while the same service builds day windows in settings.timezone; a host or container on UTC would roll the HUD's 'today' over at 7 PM ET. Now uses settings.timezone.")
 nt("HUD", "app/backend/app/services/life_service.py", 33, "ok", "assumes UTC = stored zone",
@@ -223,8 +223,8 @@ nt("MC", "renderer.js", 5, "ok", "host local (ET)", "day/night theme from local 
 nt("MC", "renderer.js", 523, "ok", "local offset for datetime-local", "shifts by getTimezoneOffset so the datetime-local input shows local time")
 
 # 12.8 Direct Overwrite (named targets)
-def dw(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.8", f, l, verdict, detail, reason)
+def dw(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.8", f, ln, verdict, detail, reason)
 dw("TSP", "tsppredictor/connectors/profiling.py", 56, "fixed", "atomic (temp + os.replace)",
    "price_profile.json is read back on the next build to compare profiles; a crash mid-write left truncated JSON and the next build raised on json.loads. Now written to a temp file and replaced.")
 dw("HUD", "app/backend/app/services/documents_backup_service.py", 70, "fixed", "atomic (temp + replace)",
@@ -232,8 +232,8 @@ dw("HUD", "app/backend/app/services/documents_backup_service.py", 70, "fixed", "
 dw("MC", "document-generator.js", [116, 128], "fixed", "exclusive create", "See 12.3: now opens with 'wx' so an existing export is never replaced.")
 
 # 12.5 Silent Catch named fixes
-def sc(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.5", f, l, verdict, detail, reason)
+def sc(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.5", f, ln, verdict, detail, reason)
 sc("MC", "extension-sdk.js", 12, "fixed", "logged reason",
    "discoverRecipes() returned [] for an unreadable folder and silently dropped any recipe whose JSON or manifest was invalid. Each skip now logs a console.warn with the folder or file and the reason; return values are unchanged.")
 sc("HUD", "app/backend/app/services/retirement_service.py", [178, 836], "fixed", "logged reason",
@@ -242,8 +242,8 @@ sc("HUD", "app/backend/app/services/secure_store.py", 31, "fixed", "logged reaso
    "delete_secret() swallowed every keyring error, so a failed delete left a credential behind with no trace. Now logs the failure (without the secret); behavior is otherwise unchanged.")
 
 # 12.7 Lossy Text named fixes
-def lx(repo, f, l, verdict, detail, reason):
-    ov(repo, "12.7", f, l, verdict, detail, reason)
+def lx(repo, f, ln, verdict, detail, reason):
+    ov(repo, "12.7", f, ln, verdict, detail, reason)
 lx("HUD", "app/backend/app/utils/simple_pdf.py", 13, "fixed", "latin-1 -> cp1252 (WinAnsi)",
    "The PDF font is declared /WinAnsiEncoding (cp1252) but text was encoded latin-1, so en/em dashes, curly quotes, bullets and the ellipsis printed as '?'. Now encoded cp1252; characters outside WinAnsi (emoji, CJK) still become '?' by design of the base-14 font.")
 lx("HUD", "app/backend/app/utils/simple_pdf.py", 37, "ok", "byte-preserving", "stream re-encodes the cp1252 byte values 1:1 (latin-1 maps code points 0-255 to the same bytes)")
@@ -350,12 +350,12 @@ def classify(repo, s, regex_results=None):
 
 
 def classify_regex(r, s, results):
-    f, l, pat = s["file"], s["line"], s.get("pattern", "")
-    kinds = KINDS.get((r, f, l), "NA")
+    f, ln, pat = s["file"], s["line"], s.get("pattern", "")
+    kinds = KINDS.get((r, f, ln), "NA")
     if kinds is None:
         kinds = PROVIDER_KINDS.get(pat, "NA")
     if kinds == "NA":
-        reason = next((v for k, v in REGEX_NA_REASON.items() if (k in f if ":" not in k else f"{f}:{l}" == k)), "not an error classifier")
+        reason = next((v for k, v in REGEX_NA_REASON.items() if (k in f if ":" not in k else f"{f}:{ln}" == k)), "not an error classifier")
         return ("NOT_APPLICABLE", "not an error classifier", reason)
     res = (results or {}).get(s["site_key"], {})
     matches = res.get("matches", [])
@@ -365,15 +365,15 @@ def classify_regex(r, s, results):
     if kinds == {"anyfailure"}:
         return ("ok", "intentionally broad", "any 'fail'/'error' in a log means a failing log; broad by design")
     false = [w for w, k in matches if k not in kinds]
-    if (r, f, l, pat) in REGEX_FIXED:
+    if (r, f, ln, pat) in REGEX_FIXED:
         return ("fixed", f"false matches before fix: {false}", "word boundaries added; see the after-fix row in error_regex_tests.csv")
     if not false:
         return ("ok", "no false matches", f"kinds {sorted(kinds)}; word list hits only its own kinds")
     return ("accepted", f"false matches: {false}", f"kinds {sorted(kinds)}; recorded, not changed (broad match is the intended fallback order)")
 
 # 12.7 residual overrides
-for l in [28, 63, 73, 128, 163, 175, 277, 292]:
-    lx("MC", "local-tool-executor.js", l, "ok", "warned", "truncate() appends '[output truncated]' when it cuts")
+for ln in [28, 63, 73, 128, 163, 175, 277, 292]:
+    lx("MC", "local-tool-executor.js", ln, "ok", "warned", "truncate() appends '[output truncated]' when it cuts")
 lx("MC", "local-tool-executor.js", 165, "ok", "warned", "returns truncated: true with the matches")
 lx("MC", "local-tool-executor.js", 284, "NOT_APPLICABLE", "list cap", "caps a file list")
 lx("MC", "code-symbol-search.js", 8, "ok", "flag consumer", "rejects results that report truncated: true")

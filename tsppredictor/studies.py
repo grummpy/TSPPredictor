@@ -587,6 +587,8 @@ def scarcity_upper_bound(raw_targets: np.ndarray, limited_weights: np.ndarray, f
     return {
         "available": True,
         "worst_5pct_sessions": int(worst.sum()),
+        # Kept as an alias so later callers (dec03 scarcity explainer) keep working.
+        "worst_decile_sessions": int(worst.sum()),
         "quantile": 0.05,
         "of_which_limit_kept_more_g": int(both.sum()),
         "note": (

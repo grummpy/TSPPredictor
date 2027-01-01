@@ -16,7 +16,6 @@ import collections
 import csv
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -245,7 +244,7 @@ def write_summary(repo_dir: Path, repo: str, out: Path, res: dict, branch: str |
              f"{c['batches']} batches of at most {BATCH_SIZE}, one byte-hashed reduction record per batch, and a coverage "
              f"ledger of {c['coverage']['rows']} artifact x census rows: {c['coverage'].get('covered', 0)} covered, "
              f"{c['coverage'].get('NOT_APPLICABLE', 0)} NOT_APPLICABLE with a reason. 100% coverage.")
-    L.append(f"- Mirrors the Nov 22 six-census audit (`docs/audits/2026-11-22/`).")
+    L.append("- Mirrors the Nov 22 six-census audit (`docs/audits/2026-11-22/`).")
     L.append("")
     L.append("## Counts")
     L.append("")
@@ -328,7 +327,7 @@ def write_summary(repo_dir: Path, repo: str, out: Path, res: dict, branch: str |
     L.append("## Re-run")
     L.append("")
     L.append("```bash")
-    L.append(f"# Check this ledger as committed: hashes, one record per batch, 100% coverage")
+    L.append("# Check this ledger as committed: hashes, one record per batch, 100% coverage")
     L.append(f"python3 docs/audits/{AUDIT_DATE}/tool/ledger.py --verify docs/audits/{AUDIT_DATE}")
     L.append("")
     L.append("# Rebuild it from scratch at the scanned revision (needs node for the regex word tests)")

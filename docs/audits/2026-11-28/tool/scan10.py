@@ -5,7 +5,12 @@ candidate sites per census. Review verdicts come from verdicts.py and are applie
 Usage: scan10.py <repo_dir> <repo_name> <out_json>
 """
 from __future__ import annotations
-import hashlib, json, re, subprocess, sys
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
@@ -75,10 +80,10 @@ def block_after(lines: list[str], i: int, lang: str, max_lines=25) -> str:
         ind = len(head) - len(head.lstrip())
         out = [head]
         for j in range(i + 1, min(len(lines), i + max_lines)):
-            l = lines[j]
-            if l.strip() and (len(l) - len(l.lstrip())) <= ind:
+            ln = lines[j]
+            if ln.strip() and (len(ln) - len(ln.lstrip())) <= ind:
                 break
-            out.append(l)
+            out.append(ln)
         return "\n".join(out)
     text = "\n".join(lines[i:i + max_lines])
     k = text.find("{", text.find("catch"))
@@ -228,7 +233,7 @@ def d_silent_catch(rel, lines, lang):
             if not re.match(r"^\s*except\b.*:\s*(#.*)?$", ln) and not re.match(r"^\s*except\b.*:\s*(pass|return\b.*|continue|None)\s*$", ln):
                 continue
             body = block_after(lines, i, "py", 12)
-            inner = [l.strip() for l in body.splitlines()[1:] if l.strip() and not l.strip().startswith("#")]
+            inner = [x.strip() for x in body.splitlines()[1:] if x.strip() and not x.strip().startswith("#")]
             tail = ln.split(":", 1)[1].strip() if re.match(r"^\s*except\b.*:\s*\S", ln) else None
             if tail and not tail.startswith("#"):
                 inner = [tail] + inner
@@ -339,7 +344,7 @@ def _ow_one(lines, i, ln0, mm, lang):
         if len(ln0) > 220:
             win = ln0[max(0, mm.start() - 400): mm.end() + 400]
         else:
-            win = "\n".join(l for l in lines[max(0, i - 12): i + 12] if len(l) <= 400)
+            win = "\n".join(x for x in lines[max(0, i - 12): i + 12] if len(x) <= 400)
         if lang == "py":
             atomic = bool(re.search(r"(os\.replace\(|os\.rename\(|\w+\.replace\(\s*(self\.|path|dest|target|final|out|\w*path)|atomic|NamedTemporaryFile|mkstemp)", win))
         elif lang == "sh":
@@ -361,7 +366,6 @@ def d_unbounded(rel, lines, lang):
         if strip_line_comment(ln, lang):
             continue
         m = rx.search(ln)
-        closure = False
         if not m and lang != "py":
             m2 = re.match(r"^\s+(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(new (Map|Set)\(\s*\)|\[\]|\{\})\s*;?\s*$", ln)
             if m2:
@@ -370,7 +374,7 @@ def d_unbounded(rel, lines, lang):
                 fn = enclosing_fn(lines, i, lang)
                 r = re.search(r"\breturn\s*\{", after)
                 if r and re.search(rf"\b{nm2}\s*\.(set|add|push)\(", after[r.start():]) or re.match(r"(create|make|build|new)[A-Z]|.*(Factory|Store|Cache|Registry|Queue|Controller|Manager|Tracker)$", fn):
-                    m, closure = m2, True
+                    m = m2
         if not m:
             continue
         name = m.groupdict().get("name") or m.groupdict().get("attr") or "lru_cache"
@@ -456,8 +460,6 @@ def main():
                 found = list(DETECTORS[c](rel, lines, lang))
                 ids = []
                 for k, s in enumerate(found):
-                    raw = lines_for = None
-                    line_no = None
                     # locate line number by searching code text from the detector order
                     sid_key = f"{c}|{rel}|{s['line']}|{s.get('pattern', '')}|{k}"
                     s.update({"census": c, "file": rel, "lang": lang, "artifact_id": art["artifact_id"],
