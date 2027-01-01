@@ -1122,3 +1122,33 @@ def test_codex_cohorts_align_labeled_strategy_targets(sample_prices: pd.DataFram
         j.compare_starting_year_cohorts(
             lambda df: labeled(df).set_axis(df.index + pd.Timedelta(days=1000)), prices
         )
+
+def test_codex_attribution_ignores_missing_unheld_funds() -> None:
+    dates = pd.bdate_range("2026-01-05", periods=3)
+    prices = pd.DataFrame(
+        {
+            "G": [10.0, 10.0, 10.0],
+            "F": [np.nan, np.nan, np.nan],
+            "C": [10.0, 20.0, 10.0],
+            "S": [np.nan, np.nan, np.nan],
+            "I": [10.0, 10.0, 10.0],
+        },
+        index=dates,
+    )
+    history = [{"posting_date": str(dates[0].date()), "weights": {"G": 0.5, "C": 0.5}}]
+    result = j.attribute_return_by_holding(history, prices)
+    assert result["total_return"] == pytest.approx(0.0)
+    assert sum(result["by_fund"].values()) == pytest.approx(0.0)
+    assert result["by_fund"]["S"] == 0.0
+    expected = j.attribute_return_by_holding(history, prices.fillna(10.0))
+    assert result == expected
+
+    for row in (0, 1, 2):
+        missing = prices.copy()
+        missing.iloc[row, missing.columns.get_loc("C")] = np.nan
+        with pytest.raises(ValueError, match="held fund prices"):
+            j.attribute_return_by_holding(history, missing)
+
+    transferred = history + [{"posting_date": str(dates[1].date()), "weights": {"S": 1.0}}]
+    with pytest.raises(ValueError, match="held fund prices"):
+        j.attribute_return_by_holding(transferred, prices)

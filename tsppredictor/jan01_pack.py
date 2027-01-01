@@ -561,8 +561,19 @@ def attribute_return_by_holding(
             continue
         # Session t earns return using weights drifted from close[base_i] to close[t - 1]
         prev_indices = np.maximum(np.arange(start_i, end_i) - 1, base_i)
-        growth = arr_px[prev_indices] / arr_px[base_i : base_i + 1]
-        vals = growth * w_init[None, :]
+        held = w_init != 0
+        base_prices = arr_px[base_i : base_i + 1, held]
+        held_prices = arr_px[start_i:end_i][:, held]
+        previous_prices = arr_px[prev_indices][:, held]
+        for values in (base_prices, held_prices, previous_prices):
+            if not np.all(np.isfinite(values) & (values > 0)):
+                raise ValueError(
+                    f"held fund prices must be finite and positive in attribution interval "
+                    f"{dates[start_i].date()} through {dates[end_i - 1].date()}"
+                )
+        # Unheld funds, including those not yet launched, contribute no portfolio value.
+        vals = np.zeros((end_i - start_i, len(FUNDS)), dtype=float)
+        vals[:, held] = (previous_prices / base_prices) * w_init[held][None, :]
         tots = vals.sum(axis=1, keepdims=True)
         weights[start_i:end_i] = np.where(tots > 0, vals / tots, w_init[None, :])
         intervals.append(
