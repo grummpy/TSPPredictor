@@ -182,6 +182,9 @@ def simulate_targets(
             current = posts[i]
         else:
             current = carried
+    over = {month: used for month, used in month_used.items() if used > 2}
+    if enforce_ift and over:
+        raise RuntimeError(f"5 CFR 1601.32 quota exceeded in simulator: {over}")
     return {"weights": holding, "post_dates": post_dates, "n_transfers": len(post_dates), "month_used": month_used}
 
 

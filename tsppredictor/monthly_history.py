@@ -88,6 +88,13 @@ def _first_month(months: Sequence[str], values: Sequence[float | None]) -> str |
     return None
 
 
+def retired_lfund_stitching_check(retired: pd.DataFrame, monthly: pd.DataFrame, *, tol_pp: float = 0.15) -> dict:
+    """Confirm each retired L Fund's last month matches L Income (the roll-in successor)."""
+    from tsppredictor.dec26_pack import retired_lfund_stitching_check as _check
+
+    return _check(retired, monthly, tol_pp=tol_pp)
+
+
 def build_monthly_history(
     monthly: pd.DataFrame,
     data_as_of: str | pd.Timestamp,

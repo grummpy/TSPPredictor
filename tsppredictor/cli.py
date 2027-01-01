@@ -40,6 +40,29 @@ def make_server(port: int) -> ThreadingHTTPServer:
 @app.callback()
 def main() -> None:
     """Educational TSP decision support. Not financial advice."""
+    from tsppredictor.provenance import require_snapshot_manifest
+
+    try:
+        require_snapshot_manifest()
+    except FileNotFoundError:
+        return
+
+
+@app.command("research-lab")
+def research_lab(
+    fixture: Path = typer.Argument(..., exists=True, readable=True, dir_okay=False),
+    item: int = typer.Option(0, "--item", help="Run a specific offline item. Omit to render lab HTML."),
+) -> None:
+    """Open a reviewed offline research fixture. Never loads accounts or writes live data."""
+    from tsppredictor.daily_lab import entry
+
+    args = ["run", str(item), str(fixture)] if item else ["preview", str(fixture)]
+    try:
+        code = entry(args)
+    except SystemExit as exc:
+        raise typer.Exit(code=exc.code) from exc
+    if code:
+        raise typer.Exit(code=code)
 
 
 @app.command()
@@ -110,14 +133,51 @@ def update(
                     typer.echo(f"{series}: ALFRED pull failed ({exc})")
 
 
-@app.command()
-def build() -> None:
-    """Run the walk-forward models and write dist/."""
-    from tsppredictor.build import run_build
+@app.command("reflection-news")
+def refresh_reflection_news() -> None:
+    """Refresh only official Federal Reserve and BLS headlines, without sending user data."""
+    from tsppredictor.data.reflection_news import refresh_news
 
+    outcome = refresh_news()
+    typer.echo(json.dumps(outcome, indent=2))
+    typer.echo("Rebuild the offline dashboard with tsp build. No forecasts or account data were changed.")
+    if not any(row["status"] == "updated" for row in outcome.values()):
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def build(
+    diff: bool = typer.Option(False, "--diff", help="Dry-run diff preview vs previous saved report before exporting."),
+) -> None:
+    """Run the walk-forward models and write dist/ (or preview diff with --diff)."""
+    import os
+    import tempfile
+
+    from tsppredictor.build import run_build
+    from tsppredictor.dec28_pack import dry_run_allocation_diff, ift_cutoff_countdown_banner
+
+    prev_path = dist_dir() / "data" / "today.json"
+    previous = json.loads(prev_path.read_text(encoding='utf-8')) if prev_path.exists() else None
+    if diff:
+        with tempfile.TemporaryDirectory(prefix='tsp-diff-') as tmp:
+            prev_env = os.environ.get("TSP_DIST_DIR")
+            os.environ["TSP_DIST_DIR"] = tmp
+            try:
+                result = run_build()
+            finally:
+                if prev_env is None:
+                    os.environ.pop("TSP_DIST_DIR", None)
+                else:
+                    os.environ["TSP_DIST_DIR"] = prev_env
+        preview = dry_run_allocation_diff(result["today"], previous)
+        typer.echo(preview["preview_text"])
+        typer.echo(ift_cutoff_countdown_banner()["banner"])
+        typer.echo(NOT_ADVICE)
+        return
     result = run_build()
     today = result["today"]
     typer.echo(f"data_as_of {result['meta']['data_as_of']} signal {today['fund']} stance {today['stance']}")
+    typer.echo(ift_cutoff_countdown_banner()["banner"])
     typer.echo(NOT_ADVICE)
 
 
@@ -206,18 +266,24 @@ def reproduce(
     if work_dir == reference:
         typer.echo("The work dir must differ from the reference build.")
         raise typer.Exit(code=2)
-    result = run_reproduce(reference, work_dir)
+    try:
+        result = run_reproduce(reference, work_dir)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Cannot reproduce build from {reference}: {exc}")
+        raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(result, indent=2))
     if not result["reproduced"]:
         raise typer.Exit(code=1)
 
 
 @app.command("vintage-replay")
-def vintage_replay() -> None:
+def vintage_replay(
+    delay: int = typer.Option(0, "--delay", help="0 for on-time execution, 1 for a missed-noon / +1 session stress."),
+) -> None:
     """Vintage Replay Lab: compare monthly rules on revised vs first-print macro data."""
     from tsppredictor.vintage_replay import replay
 
-    typer.echo(json.dumps(replay(), indent=2))
+    typer.echo(json.dumps(replay(delay_sessions=delay), indent=2))
 
 
 @app.command("releases")
@@ -345,8 +411,12 @@ def journal_list(tag: str = typer.Option("", help="Only entries with this tag.")
     from tsppredictor.journal_insights import with_outcomes
 
     entries = _entries()
-    if tag:
-        entries = filter_by_tag(entries, tag)
+    if tag.strip():
+        try:
+            entries = filter_by_tag(entries, tag)
+        except JournalError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(with_outcomes(entries, _prices()), indent=2))
     typer.echo(NOT_ADVICE)
 
@@ -369,6 +439,7 @@ def journal_calibration(
     result = confidence_calibration(_entries(), _prices())
     typer.echo(json.dumps(result, indent=2))
     if html:
+        html.parent.mkdir(parents=True, exist_ok=True)
         html.write_text(calibration_card_html(result), encoding="utf-8")
         typer.echo(f"Wrote {html}")
 
@@ -459,3 +530,256 @@ def export_localsend(
         except (JournalError, ValueError) as exc:
             typer.echo(str(exc))
             raise typer.Exit(code=1)
+
+
+@app.command("dec01-addons")
+def dec01_addons(
+    out: Path = typer.Option(Path("dec01-addons"), "--out", help="Local folder for the add-on pages."),
+    ytd: int = typer.Option(0, "--ytd-cents", help="Your contributions so far this year, in cents (payday planner)."),
+    paydays: int = typer.Option(2, "--paydays-left", help="Paydays left this year."),
+) -> None:
+    """Write the Dec 1 add-on pages (quarter notebook, digest draft, stability view, payday planner, glide sim) offline."""
+    from tsppredictor import dec01_pack as d
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    prices = d._clean(snap.daily[["G", "F", "C", "S", "I"]])
+    lcols = [c for c in snap.daily.columns if str(c).startswith("L ")]
+    out.mkdir(parents=True, exist_ok=True)
+    if (w := d.synced_folder_warning(out)):
+        typer.echo(w, err=True)
+    pages = {
+        "quarter-close-notebook.html": d.quarter_close_notebook(prices),
+        "stability-vs-growth.html": d.stability_vs_growth(prices),
+        "payday-planner.html": d.payday_planner(ytd, paydays),
+    }
+    for name, text in pages.items():
+        (out / name).write_text(text, encoding="utf-8")
+    (out / "reflection-digest-DRAFT.txt").write_text(d.reflection_digest_draft(prices), encoding="utf-8")
+    if lcols:
+        sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
+        (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
+    typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+dec31_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Dec 31 idea pack: signal explainers, stale alarms, seed bands, paper IFT diary, model cards, and HUD feed.",
+)
+app.add_typer(dec31_app, name="dec31")
+
+
+@dec31_app.command("explain-signal")
+def dec31_explain_signal(
+    date_a: str = typer.Argument(..., help="Earlier date YYYY-MM-DD."),
+    date_b: str = typer.Argument(..., help="Later date YYYY-MM-DD."),
+    fund: str = typer.Option("", help="Optional single fund (G, F, C, S, I)."),
+) -> None:
+    """List causal drivers that moved fund signal(s) between two dates."""
+    from tsppredictor.dec31_pack import explain_signal_change
+
+    res = explain_signal_change(date_a, date_b, fund=fund or None)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@dec31_app.command("stale-series")
+def dec31_stale_series(
+    max_age_days: int = typer.Option(30, "--max-age-days", help="Freshness limit in days."),
+) -> None:
+    """List snapshot series past their freshness limit."""
+    from tsppredictor.dec31_pack import list_stale_series
+
+    typer.echo(json.dumps(list_stale_series(max_age_days), indent=2))
+
+
+@dec31_app.command("next-ift")
+def dec31_next_ift(
+    as_of: str = typer.Argument(..., help="Reference date YYYY-MM-DD."),
+    used: int = typer.Option(0, "--used", help="Unrestricted IFTs already posted this month (0, 1, or 2)."),
+) -> None:
+    """Show next allowed unrestricted IFT date and 12:00 ET cutoff."""
+    from tsppredictor.dec31_pack import next_ift_window
+
+    typer.echo(json.dumps(next_ift_window(as_of, monthly_unrestricted_used=used), indent=2))
+
+
+@dec31_app.command("macro-weights")
+def dec31_macro_weights() -> None:
+    """Show macro scorecard inputs, scores, and disclosed weights."""
+    from tsppredictor.dec31_pack import macro_scorecard_with_weights
+
+    typer.echo(json.dumps(macro_scorecard_with_weights(), indent=2))
+
+
+@dec31_app.command("fold-leak")
+def dec31_fold_leak(
+    study_id: str = typer.Argument("default-study", help="Study identifier."),
+    out: Path = typer.Option(None, "--out", help="Optional directory to export dated JSON/MD reports."),
+) -> None:
+    """Run per-fold leakage verification (and optionally export dated report files)."""
+    from tsppredictor.dec31_pack import export_fold_leak_report, fold_leak_report
+
+    if out is not None:
+        res = export_fold_leak_report(study_id, out)
+    else:
+        res = fold_leak_report(study_id)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@dec31_app.command("weekly-digest")
+def dec31_weekly_digest(
+    out: Path = typer.Option(Path("dist/weekly-signal-digest.md"), "--out", help="Local Markdown output path."),
+    study_id: str = typer.Option("weekly-digest", "--study-id"),
+) -> None:
+    """Write a local-only Friday/weekly signal digest file (never sent anywhere)."""
+    from tsppredictor.dec31_pack import write_weekly_signal_digest
+
+    typer.echo(json.dumps(write_weekly_signal_digest(out, study_id=study_id), indent=2))
+
+
+@dec31_app.command("model-card")
+def dec31_model_card(
+    study_id: str = typer.Argument("tsp-baseline", help="Study identifier."),
+    out: Path = typer.Option(None, "--out", help="Optional Markdown file path."),
+) -> None:
+    """Generate a Markdown model card with data period, trial count, leakage status, and limits."""
+    from tsppredictor.dec31_pack import generate_model_card
+
+    res = generate_model_card(study_id, output_path=out)
+    typer.echo(res["markdown"] if out is None else json.dumps({k: v for k, v in res.items() if k != "markdown"}, indent=2))
+
+
+@dec31_app.command("hud-card")
+def dec31_hud_card(
+    out: Path = typer.Option(None, "--out", help="Optional local JSON path for Decker HUD feed."),
+    study_id: str = typer.Option("daily-signal", "--study-id"),
+) -> None:
+    """Generate the local Decker HUD JSON signal card feed."""
+    from tsppredictor.connectors.dec31 import build_decker_hud_signal_card
+
+    typer.echo(json.dumps(build_decker_hud_signal_card(study_id=study_id, output_path=out), indent=2))
+
+
+@dec31_app.command("seed-sweep")
+def dec31_seed_sweep(
+    fund: str = typer.Argument("C", help="Fund symbol (G, F, C, S, I)."),
+    seeds: int = typer.Option(20, "--seeds", help="Number of deterministic CPU seeds."),
+    out: Path = typer.Option(None, "--out", help="Optional JSON output path."),
+) -> None:
+    """Run a CPU-only multi-seed stability sweep for a fund."""
+    from tsppredictor.dec31_pack import run_seed_sweep
+
+    typer.echo(json.dumps(run_seed_sweep(fund, seeds=seeds, output_path=out), indent=2))
+@app.command("dec28")
+def dec28_addons(
+    out_dir: Path = typer.Option(Path("dist/dec28"), "--out-dir", help="Output folder for Dec 28 add-on reports."),
+) -> None:
+    """Render the 10 Dec 28 Idea Pack add-on programs and print the ET IFT cutoff countdown."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner, render_dec28_addons
+
+    banner = ift_cutoff_countdown_banner()
+    rendered = render_dec28_addons(out_dir)
+    typer.echo(banner["banner"])
+    typer.echo(json.dumps(rendered, indent=2))
+    typer.echo(NOT_ADVICE)
+
+
+@app.command("dec26-addons")
+def dec26_addons(
+    out: Path = typer.Option(Path("dec26-addons"), "--out", help="Local folder for the Dec 26 add-on pages."),
+) -> None:
+    """Write the Dec 26 offline add-on pages (IFT desk, vintage replay, weather map, journal, glidepath, and the rest)."""
+    from tsppredictor.dec26_pack import write_addon_pages
+
+    written = write_addon_pages(out)
+    typer.echo(f"Wrote {len(written)} files to {out} (nothing sent anywhere).")
+
+
+@app.command("lookahead-leak")
+def lookahead_leak(loc: int = typer.Option(400, help="Decision row whose future prices are poisoned.")) -> None:
+    """Lookahead Leak Detector: mutate future prices and assert past feature rows do not change."""
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.dec26_pack import lookahead_leak_detector
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+
+    def features_fn(px):
+        return build_features(px, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+
+    result = lookahead_leak_detector(features_fn, prices, loc=loc)
+    typer.echo(json.dumps(result, indent=2))
+    if not result["ok"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("dec24-addons")
+def dec24_addons(
+    out: Path = typer.Option(Path("dec24-addons"), "--out", help="Local folder for the add-on pages."),
+    year: int = typer.Option(2026, "--year"),
+) -> None:
+    """Write the Dec 24 add-on pages offline."""
+    from tsppredictor import dec24_pack as d
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+    features = build_features(prices, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+    out.mkdir(parents=True, exist_ok=True)
+    pages = {
+        "regime-flashcards.html": d.regime_flashcards(prices, features),
+        "ift-budget-calendar.html": d.ift_budget_calendar_wall(year),
+        "fund-correlation.html": d.fund_correlation_explorer(prices),
+        "vintage-diff.html": _vintage_diff_page(snap),
+    }
+    for name, text in pages.items():
+        (out / name).write_text(text, encoding="utf-8")
+    typer.echo(f"Wrote {len(pages)} files to {out} (nothing sent anywhere).")
+
+
+def _vintage_diff_page(snap) -> str:
+    from tsppredictor.connectors.alfred import load_cached_first_print
+    from tsppredictor.dec24_pack import _page, vintage_diff_viewer
+
+    revised = snap.bls.rename(columns={"cpi_u_sa": "value"})[["month", "value"]].dropna()
+    cached = load_cached_first_print().get("CPIAUCSL")
+    if cached is None or cached.empty:
+        return _page(
+            "Macro Release Vintage Diff Viewer",
+            "<p>No cached ALFRED first prints. Set FRED_API_KEY and run "
+            "<code>tsp update --alfred --skip-tsp</code> before comparing revisions.</p>",
+            "Unavailable first-print data is not treated as a zero revision.",
+        )
+    first = cached.rename(columns={"value": "value"})[["month", "value"]].dropna()
+    return vintage_diff_viewer(revised, first)
+
+
+@app.command("jan01-addons")
+def jan01_addons(
+    out: Path = typer.Option(Path("jan01-addons"), "--out", help="Local folder for Jan 1 add-on outputs."),
+    as_of: str = typer.Option("2027-01-01", "--as-of", help="Reference date for reconciliation and validation."),
+) -> None:
+    """Write the Jan 1 add-on pages and HUD reconciliation packet offline (nothing sent)."""
+    from tsppredictor import jan01_pack as j
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    raw_prices = snap.daily[["G", "F", "C", "S", "I"]]
+    prices = raw_prices.dropna()
+    out.mkdir(parents=True, exist_ok=True)
+    # Validate the raw rows so missing or non-finite prices are reported instead of dropped.
+    validation = j.validate_share_price_monotonic_dates(raw_prices, as_of=as_of)
+    corr_map = j.fund_correlation_weather_map(prices, window=min(63, max(10, len(prices) - 2)))
+    museum = j.retired_lifecycle_fund_museum()
+    packet = j.export_hud_reconciliation_packet(
+        f"cli-{as_of}",
+        model_summary={"rows": validation["rows"], "valid": validation["valid"]},
+        gate_result=validation.get("freshness_gate"),
+        as_of=as_of,
+    )
+    (out / "correlation-weather-map.html").write_text(corr_map["html"], encoding="utf-8")
+    (out / "retired-l-fund-museum.html").write_text(museum["html"], encoding="utf-8")
+    (out / "hud-reconciliation-packet.json").write_text(json.dumps(packet, indent=2), encoding="utf-8")
+    typer.echo(f"Wrote {len(list(out.iterdir()))} Jan 1 add-on files to {out} (read-only, nothing sent).")

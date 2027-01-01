@@ -83,3 +83,39 @@ def walk_forward_gmm(frame: pd.DataFrame, seed: int = 0) -> pd.Series:
         test_raw = model.predict(test.to_numpy(dtype=float))
         labels.loc[test.index] = [mapping[int(v)] for v in test_raw]
     return labels
+
+def apply_regime_persistence_filter(
+    labels: pd.Series,
+    confirm_days: int = 3,
+) -> pd.Series:
+    """Require ``confirm_days`` consecutive days of a candidate regime before flipping state.
+
+    Cuts false-positive whipsaw switches between equity and G-fund regimes.
+    """
+    if confirm_days < 1:
+        raise ValueError("confirm_days must be >= 1")
+    series = pd.Series(labels).copy()
+    if len(series) == 0 or confirm_days == 1:
+        return series
+    raw = series.tolist()
+    filtered = [raw[0]]
+    current = raw[0]
+    pending = None
+    streak = 0
+    for val in raw[1:]:
+        if val == current:
+            pending = None
+            streak = 0
+            filtered.append(current)
+            continue
+        if val == pending:
+            streak += 1
+        else:
+            pending = val
+            streak = 1
+        if streak >= confirm_days:
+            current = pending
+            pending = None
+            streak = 0
+        filtered.append(current)
+    return pd.Series(filtered, index=series.index, name=series.name)
