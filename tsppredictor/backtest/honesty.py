@@ -168,3 +168,82 @@ def multiclass_brier(proba: np.ndarray, y: np.ndarray, classes: list[str]) -> fl
         if label in index:
             one[row, index[label]] = 1.0
     return float(np.mean(np.sum((proba - one) ** 2, axis=1)))
+
+def audit_backtest_t_plus_1_slippage(
+    requests: list[dict],
+    prices: pd.DataFrame,
+    calendar=None,
+    slippage_bps: float = 0.0,
+) -> dict:
+    """Enforce realistic T+1 noon-ET cutoff execution pricing on simulated IFT switches."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from tsppredictor.calendar import TSPCalendar
+
+    et = ZoneInfo("America/New_York")
+    cal = calendar or TSPCalendar(prices.index)
+    idx = pd.DatetimeIndex(prices.index)
+    rows = []
+    violations = 0
+    total_slip = 0.0
+    for req in requests:
+        raw_ts = str(req["requested_at"])
+        if "T" in raw_ts or " " in raw_ts:
+            dt = datetime.fromisoformat(raw_ts)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=et)
+            else:
+                dt = dt.astimezone(et)
+        else:
+            dt = datetime.fromisoformat(raw_ts).replace(hour=13, minute=0, tzinfo=et)
+        post_d = cal.posting_date(dt)
+        post_ts = pd.Timestamp(post_d)
+        sim_raw = req.get("simulated_fill_date")
+        sim_ts = pd.Timestamp(sim_raw) if sim_raw else post_ts
+        violation = sim_ts < post_ts
+        if violation:
+            violations += 1
+        to_fund = str(req["to_fund"]).upper()
+        req_day = pd.Timestamp(dt.date())
+        req_pos = int(idx.searchsorted(req_day, side="left"))
+        # Delayed and early simulated fills are priced on the date the simulation
+        # reports. Do not substitute a price from a different trading day.
+        execution_day = pd.Timestamp(sim_ts.date())
+        post_pos = int(idx.searchsorted(execution_day, side="left"))
+        execution_day_present = post_pos < len(idx) and pd.Timestamp(idx[post_pos]).normalize() == execution_day
+        req_px = float(prices[to_fund].iloc[req_pos]) if (to_fund in prices.columns and req_pos < len(idx)) else None
+        if req_px is not None and not (np.isfinite(req_px) and req_px > 0):
+            req_px = None
+        price_unavailable = not (to_fund in prices.columns and execution_day_present)
+        fill_px = float(prices[to_fund].iloc[post_pos]) if not price_unavailable else None
+        # A posting row that exists but holds a missing/invalid fund price is still unavailable.
+        if fill_px is not None and not (np.isfinite(fill_px) and fill_px > 0):
+            price_unavailable = True
+            fill_px = None
+        if price_unavailable:
+            violations += 1
+        if fill_px is not None and slippage_bps:
+            fill_px = fill_px * (1.0 + float(slippage_bps) / 10000.0)
+        slip = ((fill_px - req_px) / req_px) if (req_px and fill_px is not None and req_px > 0) else None
+        if slip is not None:
+            total_slip += slip
+        rows.append({
+            "requested_at": dt.isoformat(),
+            "from_fund": str(req.get("from_fund", "G")).upper(),
+            "to_fund": to_fund,
+            "required_posting_date": post_d.isoformat(),
+            "simulated_fill_date": sim_ts.date().isoformat(),
+            "lookahead_violation": violation,
+            "price_unavailable": price_unavailable,
+            "request_day_price": req_px,
+            "execution_price": fill_px,
+            "execution_slippage": round(slip, 6) if slip is not None else None,
+        })
+    return {
+        "passed": violations == 0,
+        "violation_count": violations,
+        "slippage_bps": float(slippage_bps),
+        "cumulative_slippage": round(total_slip, 6),
+        "audited_switches": rows,
+    }

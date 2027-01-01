@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 
 from tsppredictor import DATA_AS_OF_BUNDLED, I_FUND_BREAK, NOT_ADVICE, SCHEMA_VERSION, __version__
 from tsppredictor.backtest.honesty import (
@@ -41,6 +42,7 @@ from tsppredictor.backtest.walkforward import (
 )
 from tsppredictor.calendar import project_tsp_days
 from tsppredictor.data.ingest_macro import load_cached_nyfed, load_cached_vix
+from tsppredictor.data.reflection_news import load_cached_news
 from tsppredictor.data.snapshot import check_integrity, core_prices, load_snapshot
 from tsppredictor.evidence import lag_cost_table, lag_sensitivity, macro_vintage_metadata, vintage_gap_report
 from tsppredictor.features.monthly import build_monthly_features, monthly_price_index
@@ -53,6 +55,7 @@ from tsppredictor.models.regimes import rule_regime_labels, walk_forward_gmm
 from tsppredictor.models.rules import RULES, all_rules
 from tsppredictor.monthly_history import build_monthly_history
 from tsppredictor.paths import cache_dir, dist_dir, repo_root, snapshot_dir
+from tsppredictor.reflection import build_reflection
 from tsppredictor.studies import (
     cost_of_being_wrong,
     event_window_study,
@@ -86,6 +89,10 @@ def _log(message: str) -> None:
 
 def _dump(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(payload, dict) and "reproducibility" not in payload:
+        from tsppredictor.dec26_pack import stamp_report_payload
+
+        payload = stamp_report_payload(payload, seed=0)
     path.write_text(json.dumps(payload, separators=(",", ":")))
 
 
@@ -837,7 +844,7 @@ def _plain(detail: dict) -> str:
     ]
     if prob is not None:
         parts.append(
-            f"Its calibrated probability for {fund} is {prob:.1%}."
+            f"Its experimental model score for {fund} is {prob:.1%}; this is not the chance a transfer will help."
         )
     parts.append(
         "The policy holds a risky fund only when that fund's probability is at least "
@@ -876,7 +883,7 @@ def _publish_static(dist: Path) -> None:
 
 def _render(dist: Path, context: dict) -> None:
     template_dir = Path(__file__).resolve().parent / "report" / "templates"
-    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html", "xml"]))
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=True)
     html = env.get_template("index.html.j2").render(**context)
     (dist / "index.html").write_text(html)
     _publish_static(dist)
@@ -938,6 +945,20 @@ def run_build() -> dict:
         raise RuntimeError("primary walk-forward produced no signal")
     scoreboard.extend(_i_fund_split(prices, max(n_trials_box[0], 1)))
     _restamp_verdicts(scoreboard, n_trials_box[0])
+    regime_n = 0
+    current_regime_name = detail.get("regime")
+    for bucket in detail.get("regime_table") or []:
+        if bucket.get("regime") == current_regime_name:
+            regime_n = int(bucket.get("n") or 0)
+            break
+    from tsppredictor.studies import small_sample_sharpe_display
+
+    for row in scoreboard:
+        metrics = row.get("metrics") or {}
+        muted = small_sample_sharpe_display(metrics.get("sharpe_vs_g"), regime_n)
+        metrics["sharpe_muted"] = muted["muted"]
+        metrics["sharpe_display"] = muted["label"]
+        row["metrics"] = metrics
     detail["plain"] = _plain(detail)
     detail["calibration_sentence"] = _calibration_sentence(
         detail["calibration"]["bins"], detail["probability"] if detail["probability"] is not None else 0.0
@@ -1011,6 +1032,9 @@ def run_build() -> dict:
         "engine": engine_report(),
         "elapsed_seconds": round(time.perf_counter() - started, 1),
     }
+    from tsppredictor.dec26_pack import lockfile_header
+
+    meta["reproducibility"] = lockfile_header(0)
     # Post-2008 slice note for the primary ensemble, already the daily window.
     today = {
         "schema_version": SCHEMA_VERSION,
@@ -1038,6 +1062,10 @@ def run_build() -> dict:
         "oos_end": (detail["scoreboard_row"] or {}).get("oos_end"),
         "regime": detail["regime"],
         "regime_sessions": detail["regime_sessions"],
+        "fomc_days": [
+            "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+            "2026-07-29", "2026-09-16", "2026-11-05", "2026-12-09",
+        ],
         "gmm_state": detail["gmm_state"],
         "cost": detail["cost"],
         "missed": detail["missed"],
@@ -1046,6 +1074,9 @@ def run_build() -> dict:
         "hypothetical_balance": 100000,
     }
     dist = dist_dir()
+    from tsppredictor.dec01_pack import synced_folder_warning
+    if (warning := synced_folder_warning(dist)):
+        print(warning, file=sys.stderr)
     data = dist / "data"
     _dump(data / "build-manifest.json", provenance)
     _dump(data / "meta.json", meta)
@@ -1119,11 +1150,13 @@ def run_build() -> dict:
                 "message": "No tsp check has been run yet.",
             },
         )
+    reflection = build_reflection(prices, load_cached_news(), now=datetime.now(UTC), monthly=snap.monthly)
     _render(
         dist,
         {
             "not_advice": NOT_ADVICE,
             "today": today,
+            "reflection": reflection,
             "scoreboard": scoreboard,
             "features": feature_dicts(),
             "meta": meta,

@@ -199,6 +199,41 @@ def lag_sensitivity(rows: Iterable[Mapping]) -> dict:
     }
 
 
+def export_evidence_markdown(study_id: str, metrics: Mapping | None = None, baseline_deltas: Mapping | None = None,
+                            provenance: Mapping | None = None) -> str:
+    """Serialize study metrics, baseline deltas, and provenance hashes into a memo."""
+    from tsppredictor import NOT_ADVICE
+    from tsppredictor.provenance import snapshot_provenance
+
+    metrics = dict(metrics or {})
+    baseline_deltas = dict(baseline_deltas or {})
+    provenance = dict(provenance or snapshot_provenance())
+    lines = [
+        f"# Study memo: {study_id}",
+        "",
+        f"> {NOT_ADVICE}",
+        "",
+        "## Provenance",
+        f"- Snapshot MANIFEST sha256: `{provenance.get('snapshot_manifest_sha256')}`",
+        f"- Last trading date: {provenance.get('last_trading_date')}",
+        "",
+        "## Metrics",
+    ]
+    if metrics:
+        for key, value in metrics.items():
+            lines.append(f"- {key}: {value}")
+    else:
+        lines.append("- No metrics supplied.")
+    lines += ["", "## Baseline deltas"]
+    if baseline_deltas:
+        for key, value in baseline_deltas.items():
+            lines.append(f"- {key}: {value}")
+    else:
+        lines.append("- No baseline deltas supplied.")
+    lines += ["", "Historical evidence only. Not a forecast.", ""]
+    return "\n".join(lines)
+
+
 def lag_cost_table(rows: Iterable[Mapping]) -> list[dict]:
     """CAGR lost per extra day (session or month row) of execution lag, per strategy."""
     sensitivity = lag_sensitivity(rows)

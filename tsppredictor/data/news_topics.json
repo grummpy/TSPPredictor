@@ -1,0 +1,36 @@
+[
+ {
+  "label": "Monetary policy",
+  "pattern": "\\b(FOMC|federal open market committee|monetary policy|federal funds|discount rate)\\b",
+  "funds": [
+   "G",
+   "F",
+   "C",
+   "S",
+   "I"
+  ],
+  "mechanism": "Rates and expectations can affect bond prices, equity valuations, currencies and future G Fund accrual. The G rate does not reset one-for-one with a Fed decision."
+ },
+ {
+  "label": "Inflation",
+  "pattern": "\\b(consumer price index|CPI|producer price index|PPI|inflation)\\b",
+  "funds": [
+   "G",
+   "F",
+   "C",
+   "S",
+   "I"
+  ],
+  "mechanism": "Inflation can change the purchasing power of G and the expectations for bond yields, equity valuations and exchange rates."
+ },
+ {
+  "label": "Labor market",
+  "pattern": "\\b(employment situation|nonfarm payrolls?|job openings|labor turnover|unemployment)\\b",
+  "funds": [
+   "F",
+   "C",
+   "S"
+  ],
+  "mechanism": "U.S. jobs data can change growth and interest-rate expectations, affecting domestic bonds and equities."
+ }
+]

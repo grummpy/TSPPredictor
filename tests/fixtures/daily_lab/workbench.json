@@ -1,0 +1,624 @@
+{
+  "161": {
+    "declared": {
+      "prices.csv": "40396dd4adec769a97704bca24d228682d3f7ac28df870a870e9b0601abec1f8",
+      "CPI.csv": {
+        "omission": "optional fixture absent"
+      }
+    },
+    "actual": {
+      "prices.csv": "40396dd4adec769a97704bca24d228682d3f7ac28df870a870e9b0601abec1f8"
+    }
+  },
+  "162": {
+    "rows": [
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 1.0,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 1.5,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "retrospective correction"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-02-01",
+        "known_on": "2000-03-01",
+        "value": 1.2,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      }
+    ],
+    "dates": [
+      "2000-01-02",
+      "2000-02-15",
+      "2000-03-01"
+    ]
+  },
+  "163": {
+    "score": 0.7261278,
+    "observations": 8
+  },
+  "164": {
+    "view": "toy-quarter",
+    "proposed": {
+      "id": "fixture-reference",
+      "label": "Toy reference series",
+      "revision": "seed-v1"
+    }
+  },
+  "165": {
+    "sessions": [
+      "2000-01-01",
+      "2000-02-01",
+      "2000-03-01"
+    ],
+    "observed": [
+      "2000-01-01",
+      "2000-03-01"
+    ],
+    "dates": [
+      "2000-01-01",
+      "2000-01-02",
+      "2000-02-01",
+      "2000-03-01",
+      "2000-03-02"
+    ]
+  },
+  "167": {
+    "center": "2000-02-01",
+    "pre": 3,
+    "post": 2,
+    "excluded": [
+      {
+        "date": "2000-01-30",
+        "reason": "closed fixture session"
+      }
+    ]
+  },
+  "168": {
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio",
+    "temporal": {
+      "training": [
+        "2000-01-01",
+        "2000-01-02"
+      ],
+      "evaluation": [
+        "2000-02-01",
+        "2000-02-15"
+      ],
+      "snapshot": "2000-02-20"
+    }
+  },
+  "169": {
+    "values": [
+      "2000-03-01",
+      "2000-01-02",
+      "2000-02-01",
+      "2000-01-01"
+    ],
+    "locale": "UK"
+  },
+  "170": {
+    "scenario": {
+      "id": "synthetic-test",
+      "label": "First name",
+      "series_sha256": "40396dd4adec769a97704bca24d228682d3f7ac28df870a870e9b0601abec1f8"
+    },
+    "new_label": "Renamed only"
+  },
+  "171": {
+    "left": {
+      "settings": {
+        "horizon": 5,
+        "threshold": 0.2,
+        "method": "toy_ols"
+      },
+      "sha256": "2ba888e070b9c6d6b4f9be968d6f35c66df2e517812337a0f0488b7655e441be"
+    },
+    "right": {
+      "settings": {
+        "horizon": 10,
+        "threshold": 0.3,
+        "method": "toy_ridge"
+      },
+      "sha256": "6e9f95cc361b72c44655e58fd5db79f2b17b04b4b88aadf2bca58934dc8aeb1d"
+    }
+  },
+  "172": {},
+  "173": {
+    "points": [
+      "chart-1",
+      "chart-2"
+    ],
+    "series": {
+      "chart-1": {
+        "series_id": "FIXTURE01",
+        "vintage_id": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html"
+      }
+    }
+  },
+  "174": {
+    "sessions": [
+      "2000-01-01",
+      "2000-02-01",
+      "2000-03-01"
+    ],
+    "observed": [
+      "2000-01-01",
+      "2000-03-01"
+    ],
+    "dependencies": {
+      "2000-02-01": [
+        "plot-1",
+        "cohort-a"
+      ]
+    }
+  },
+  "175": {
+    "rows": [
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 1.0,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 1.5,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "retrospective correction"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-02-01",
+        "known_on": "2000-03-01",
+        "value": 1.2,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      }
+    ],
+    "cutoff": "2000-02-15"
+  },
+  "176": {
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio"
+  },
+  "177": {
+    "rows": [
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 1.0,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 1.5,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "retrospective correction"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-02-01",
+        "known_on": "2000-03-01",
+        "value": 1.2,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      }
+    ],
+    "earlier": "2000-02-15",
+    "later": "2000-03-01"
+  },
+  "178": {
+    "values": [
+      0.02,
+      0.05,
+      -0.04,
+      0.03,
+      -0.02
+    ],
+    "seed": 14,
+    "block": 2,
+    "reps": 200
+  },
+  "180": {
+    "sessions": [
+      "2000-03-29",
+      "2000-03-31",
+      "2000-04-03"
+    ],
+    "year": 2000,
+    "quarter": 1
+  },
+  "181": {
+    "rows": [
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 1.0,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 1.5,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "retrospective correction"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-02-01",
+        "known_on": "2000-03-01",
+        "value": 1.2,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      }
+    ],
+    "earlier": "2000-02-15",
+    "later": "2000-03-01"
+  },
+  "182": {
+    "claims": [
+      {
+        "manifest_id": "summary-row",
+        "field": "drawdown",
+        "title": "Toy drawdown"
+      }
+    ],
+    "manifest": {
+      "summary-row": {
+        "sha256": "99d35512273e0bf7ceb7a67b0ec97805a5c6cfb2b30a8852e5c452c6cf6a108f",
+        "values": {
+          "drawdown": -0.05
+        }
+      }
+    }
+  },
+  "183": {
+    "timestamp": "2000-02-02T01:00:00+00:00",
+    "zone": "America/New_York"
+  },
+  "184": {
+    "values": [
+      0.002,
+      0.005,
+      -0.004,
+      0.003,
+      -0.002
+    ],
+    "seed": 16,
+    "block": 3,
+    "reps": 300
+  },
+  "185": {
+    "weights": {
+      "toy-A": 0.55,
+      "toy-B": 0.45
+    }
+  },
+  "186": {
+    "value": 0.02,
+    "observed_periods": 1,
+    "target_periods": 4
+  },
+  "187": {
+    "manifest": {
+      "configured_host": "127.0.0.1",
+      "configured_port": 8765,
+      "relative_app_path": "dist/index.html"
+    }
+  },
+  "188": {
+    "text": "This system always outperforms. It is guaranteed."
+  },
+  "189": {
+    "headers": [
+      "Code",
+      "Long cell"
+    ],
+    "rows": [
+      [
+        "toy-data",
+        "AuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpacesAuditIdentifierWithNoSpaces"
+      ],
+      [
+        "toy-return",
+        "<example data>"
+      ]
+    ]
+  },
+  "190": {
+    "old": {
+      "prices": {
+        "sha256": "99d35512273e0bf7ceb7a67b0ec97805a5c6cfb2b30a8852e5c452c6cf6a108f",
+        "rows": 42
+      }
+    },
+    "new": {
+      "calendar": {
+        "sha256": "40396dd4adec769a97704bca24d228682d3f7ac28df870a870e9b0601abec1f8",
+        "rows": 0
+      }
+    }
+  },
+  "191": {
+    "payload": {
+      "status": "REQUEST_SUCCEEDED",
+      "Results": {
+        "series": [
+          {
+            "seriesID": "FIXTURE01",
+            "data": [
+              {
+                "year": "2000",
+                "period": "M01",
+                "value": "1.2"
+              },
+              {
+                "year": "1999",
+                "period": "M12",
+                "value": "1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "source": "https://api.bls.gov/publicAPI/v2/timeseries/data",
+    "wanted": "FIXTURE01",
+    "start": 2000,
+    "end": 2000
+  },
+  "192": {
+    "rows": [
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 1.0,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 1.5,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "retrospective correction"
+      },
+      {
+        "series": "FIXTURE01",
+        "period": "2000-02-01",
+        "known_on": "2000-03-01",
+        "value": 1.2,
+        "unit": "percent",
+        "revision": "first",
+        "source": "https://fred.stlouisfed.org/docs/api/fred/series_vintagedates.html",
+        "reason": "initial"
+      }
+    ],
+    "cutoff": "2000-02-15"
+  },
+  "193": {
+    "dataset": "unknown-fixture",
+    "supported": {
+      "example-fixture": [
+        "2000-02-01"
+      ]
+    },
+    "source": "https://www.census.gov/data/developers.html"
+  },
+  "194": {
+    "rows": [
+      {
+        "series": "TOY",
+        "date": "2000-02-01",
+        "available_on": "2000-03-01",
+        "unit_code": "PC",
+        "value": 0.75
+      }
+    ],
+    "units": {
+      "PC": "percent"
+    },
+    "source": "https://sdmx.oecd.org/public/rest/",
+    "asof": "2000-03-01"
+  },
+  "195": {
+    "rows": [
+      {
+        "series": "TOY-BEA",
+        "period": "2000-01-01",
+        "known_on": "2000-02-01",
+        "value": 0.5,
+        "unit": "percent",
+        "revision": "advance",
+        "source": "https://apps.bea.gov/api/",
+        "reason": "initial"
+      },
+      {
+        "series": "TOY-BEA",
+        "period": "2000-01-01",
+        "known_on": "2000-03-01",
+        "value": 0.6,
+        "unit": "percent",
+        "revision": "second",
+        "source": "https://apps.bea.gov/api/",
+        "reason": "revision"
+      }
+    ],
+    "cutoff": "2000-02-15"
+  },
+  "196": {
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio"
+  },
+  "197": {
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio",
+    "temporal": {
+      "training": [
+        "2000-01-01",
+        "2000-01-02"
+      ],
+      "evaluation": [
+        "2000-02-01",
+        "2000-02-15"
+      ],
+      "snapshot": "2000-02-20"
+    }
+  },
+  "198": {
+    "rows": [
+      {
+        "series": "TOY.FX",
+        "date": "2000-02-01",
+        "available_on": "2000-03-01",
+        "unit_code": "USD_EUR",
+        "value": 1.4
+      }
+    ],
+    "units": {
+      "USD_EUR": "USD_per_EUR"
+    },
+    "source": "https://data-api.ecb.europa.eu/service/data/",
+    "asof": "2000-03-03"
+  },
+  "199": {
+    "title": "Fictional studies",
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio",
+    "temporal": {
+      "training": [
+        "2000-01-01",
+        "2000-01-02"
+      ],
+      "evaluation": [
+        "2000-02-01",
+        "2000-02-15"
+      ],
+      "snapshot": "2000-02-20"
+    }
+  },
+  "200": {
+    "rows": [
+      {
+        "date": "2000-02-01",
+        "value": 0.01,
+        "unit": "ratio"
+      },
+      {
+        "date": "2000-02-15",
+        "value": -0.02,
+        "unit": "ratio"
+      }
+    ],
+    "expected": "ratio"
+  }
+}
