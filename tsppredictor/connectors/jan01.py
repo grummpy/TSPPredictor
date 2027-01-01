@@ -258,7 +258,7 @@ def riskfolio_constrained_allocation(
     w = w / w.sum() if w.sum() > 0 else w0
     ann_vol = math.sqrt(max(float(w @ cov @ w), 0.0))
     port_r = df.to_numpy(dtype=float) @ w
-    eq = np.cumprod(1.0 + port_r)
+    eq = np.concatenate([[1.0], np.cumprod(1.0 + port_r)])
     dd = max_drawdown(eq)[0]
     return {
         "backend": "scipy-slsqp",
@@ -344,7 +344,6 @@ def catboost_walkforward_challenger(
         test_gate_df,
         model_name="catboost-challenger",
         feature_cols=list(X.columns),
-        min_sample_n=min(30, len(test_gate_df)),
     )
     return {
         "backend": backend,

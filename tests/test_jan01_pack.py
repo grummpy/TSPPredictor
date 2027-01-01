@@ -498,3 +498,9 @@ def test_fn5_seasonality_null_centers_on_pooled_mean() -> None:
     jan = [m for m in res["months"] if m["month"] == 1][0]
     assert jan["two_sided_p"] < 0.05
     assert jan["significant_05"] is True
+
+
+def test_riskfolio_drawdown_includes_initial_capital() -> None:
+    rets = pd.DataFrame({"A": [-0.10] * 5, "B": [-0.10] * 5})
+    res = conn.riskfolio_constrained_allocation(rets, max_vol=0.50, max_weight=1.0)
+    assert res["historical_max_drawdown"] == pytest.approx(0.9**5 - 1.0, abs=1e-6)

@@ -631,7 +631,6 @@ def embargo_boundary_explorer(
                     tr_df,
                     te_df,
                     model_name=f"tsp-fold-{k + 1}",
-                    min_sample_n=min(30, len(te_df)),
                 )
         folds.append(
             {
@@ -806,7 +805,6 @@ def license_aware_feature_picker(
                 test_df,
                 model_name="tsp-tier-a-features",
                 feature_cols=present,
-                min_sample_n=min(30, len(test_df)),
             )
     return {
         "allowed_training_features": allowed,
@@ -911,7 +909,6 @@ def unified_research_lab_workspace(
             test_df,
             model_name=study_name,
             reference_date=as_of,
-            min_sample_n=min(30, len(test_df)),
         )
         model_card_md = gate.get("model_card_md", model_card_md)
 
