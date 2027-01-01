@@ -245,6 +245,10 @@ input, select { padding: 0.35rem 0.5rem; max-width: 100%; }
 #provenance-badge { display: inline-block; margin: 0 0 12px; }
 #provenance-badge.ok { color: var(--g); border-color: var(--g); }
 #provenance-badge.warn { color: #ffb74d; border-color: #ffb74d; }
+.chip { display: inline-block; border: 1px solid var(--gold); border-radius: 999px; padding: 0.15rem 0.6rem; }
+.g-only-reminder { color: var(--g); }
+.sharpe-muted { color: var(--muted); opacity: 0.55; }
+.provenance-footer { margin: 1.5rem 0.8rem; color: var(--muted); font-size: 0.85rem; }
 #j-conflicts { margin: 12px 0; }
 
 .reflection-card h2 { margin-top: 0; }

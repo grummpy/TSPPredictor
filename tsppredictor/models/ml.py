@@ -106,6 +106,7 @@ def walk_forward_models(
     fit_hgb: bool = True,
     min_rows: int | None = None,
     min_span_days: int | None = None,
+    max_train_days: int | None = None,
 ) -> dict:
     """Monthly (daily cadence) or annual (monthly cadence) refits.
 
@@ -154,9 +155,12 @@ def walk_forward_models(
         stop = boundaries[i + 1]
         s_max = last_train_index(start, h, lag)
         eligible = np.arange(0, s_max + 1)
-        finite_frac = np.isfinite(x_all[eligible]).mean(axis=1)
+        if max_train_days is not None:
+            cutoff = dates[start] - pd.Timedelta(days=int(max_train_days))
+            eligible = eligible[dates[eligible] >= cutoff]
+        finite_frac = np.isfinite(x_all[eligible]).mean(axis=1) if len(eligible) else np.array([])
         y_ok = np.fromiter((y_all[j] is not None for j in eligible), dtype=bool, count=len(eligible))
-        train_idx = eligible[y_ok & (finite_frac > 0.6)]
+        train_idx = eligible[y_ok & (finite_frac > 0.6)] if len(eligible) else eligible
         if len(train_idx) < min_rows:
             continue
         if len(train_idx) <= cal_len + 40:
