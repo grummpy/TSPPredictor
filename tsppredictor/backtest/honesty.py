@@ -29,7 +29,7 @@ def block_bootstrap_excess_cagr(
     point_b = cagr(np.cumprod(1.0 + _zero_first(rb)), dates)
     point = point_s - point_b
     if n < block + 2:
-        return {"excess_cagr": point, "ci90": [point, point], "n_boot": 0}
+        return {"excess_cagr": point, "ci90": [point, point], "n_boot": 0, "seed": seed, "block": block}
     rng = np.random.default_rng(seed)
     n_blocks = int(np.ceil(n / block))
     starts = rng.integers(0, n - block + 1, size=(n_boot, n_blocks))
@@ -41,7 +41,8 @@ def block_bootstrap_excess_cagr(
         growth_b = np.prod(1.0 + rb[idx])
         excess[i] = growth_s ** (365.25 / days) - growth_b ** (365.25 / days)
     low, high = np.quantile(excess, [0.05, 0.95])
-    return {"excess_cagr": float(point), "ci90": [float(low), float(high)], "n_boot": n_boot}
+    # Seed and block length are part of the result so the interval can be reproduced.
+    return {"excess_cagr": float(point), "ci90": [float(low), float(high)], "n_boot": n_boot, "seed": seed, "block": block}
 
 
 def _zero_first(rets: np.ndarray) -> np.ndarray:
