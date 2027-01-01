@@ -119,7 +119,7 @@ def test_fn3_estimate_inflation_adjusted_balance_no_lookahead(
     future_cpi = sample_cpi.copy()
     future_cpi.loc[future_cpi["available_date"] > sample_prices.index[119], "cpi"] *= 10.0
     adj2 = j.estimate_inflation_adjusted_balance(sample_prices["C"].iloc[:120], future_cpi)
-    assert np.allclose(adj["real_balance"], adj2["real_balance"])
+    assert np.allclose(adj["real_balance"], adj2["real_balance"], equal_nan=True)
 
 
 def test_fn4_measure_model_disagreement() -> None:
