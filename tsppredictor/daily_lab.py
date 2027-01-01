@@ -917,7 +917,22 @@ def preview(jobs):
     )
 
 
+def ensemble_disagreement_banner(momentum_fund: str, macro_fund: str, vol_fund: str) -> dict:
+    """Surface model-dispersion when momentum, macro, and volatility sleeves disagree on C/S/I vs G/F."""
+    from tsppredictor.dec26_pack import ensemble_disagreement
+
+    return ensemble_disagreement(momentum_fund, macro_fund, vol_fund)
+
+
 def entry(argv=None):
+    try:
+        from tsppredictor.provenance import require_snapshot_manifest
+
+        require_snapshot_manifest()
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        raise SystemExit(f"Snapshot hash check failed: {exc}") from exc
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     p = sub.add_parser("run")
@@ -964,3 +979,9 @@ def entry(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(entry())
+
+def cutoff_countdown_banner(now: datetime | None = None) -> dict:
+    """Surface the exact ET business-hour countdown to the noon TSP IFT cutoff in daily_lab."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner
+
+    return ift_cutoff_countdown_banner(now=now)

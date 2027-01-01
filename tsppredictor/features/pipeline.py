@@ -123,6 +123,9 @@ def _gpr_frame(gpr: pd.DataFrame, decision_index: pd.DatetimeIndex) -> pd.DataFr
         out[col] = asof_values(decision_index, frame["available_on"], frame[col].reset_index(drop=True)).to_numpy()
     out["gpr_spike"] = (out["gpr_z"] > 2).astype(float)
     out.loc[out["gpr_z"].isna(), "gpr_spike"] = np.nan
+    from tsppredictor.dec26_pack import gpr_decay_curve
+
+    out["gpr_decay"] = gpr_decay_curve(out["gpr_z"], half_life=10.0)
     return out
 
 
@@ -371,6 +374,7 @@ def build_features(
     features["gpr_z"] = gpr["gpr_z"]
     features["gpr_act_minus_threat"] = gpr["gpr_act_minus_threat"]
     features["gpr_spike"] = gpr["gpr_spike"]
+    features["gpr_decay"] = gpr["gpr_decay"]
     event_cols = _event_features(events, index)
     for col in event_cols.columns:
         features[col] = event_cols[col]

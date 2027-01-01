@@ -40,6 +40,12 @@ def make_server(port: int) -> ThreadingHTTPServer:
 @app.callback()
 def main() -> None:
     """Educational TSP decision support. Not financial advice."""
+    from tsppredictor.provenance import require_snapshot_manifest
+
+    try:
+        require_snapshot_manifest()
+    except FileNotFoundError:
+        return
 
 
 @app.command("research-lab")
@@ -140,13 +146,38 @@ def refresh_reflection_news() -> None:
 
 
 @app.command()
-def build() -> None:
-    """Run the walk-forward models and write dist/."""
-    from tsppredictor.build import run_build
+def build(
+    diff: bool = typer.Option(False, "--diff", help="Dry-run diff preview vs previous saved report before exporting."),
+) -> None:
+    """Run the walk-forward models and write dist/ (or preview diff with --diff)."""
+    import os
+    import tempfile
 
+    from tsppredictor.build import run_build
+    from tsppredictor.dec28_pack import dry_run_allocation_diff, ift_cutoff_countdown_banner
+
+    prev_path = dist_dir() / "data" / "today.json"
+    previous = json.loads(prev_path.read_text(encoding='utf-8')) if prev_path.exists() else None
+    if diff:
+        with tempfile.TemporaryDirectory(prefix='tsp-diff-') as tmp:
+            prev_env = os.environ.get("TSP_DIST_DIR")
+            os.environ["TSP_DIST_DIR"] = tmp
+            try:
+                result = run_build()
+            finally:
+                if prev_env is None:
+                    os.environ.pop("TSP_DIST_DIR", None)
+                else:
+                    os.environ["TSP_DIST_DIR"] = prev_env
+        preview = dry_run_allocation_diff(result["today"], previous)
+        typer.echo(preview["preview_text"])
+        typer.echo(ift_cutoff_countdown_banner()["banner"])
+        typer.echo(NOT_ADVICE)
+        return
     result = run_build()
     today = result["today"]
     typer.echo(f"data_as_of {result['meta']['data_as_of']} signal {today['fund']} stance {today['stance']}")
+    typer.echo(ift_cutoff_countdown_banner()["banner"])
     typer.echo(NOT_ADVICE)
 
 
@@ -628,3 +659,45 @@ def dec31_seed_sweep(
     from tsppredictor.dec31_pack import run_seed_sweep
 
     typer.echo(json.dumps(run_seed_sweep(fund, seeds=seeds, output_path=out), indent=2))
+@app.command("dec28")
+def dec28_addons(
+    out_dir: Path = typer.Option(Path("dist/dec28"), "--out-dir", help="Output folder for Dec 28 add-on reports."),
+) -> None:
+    """Render the 10 Dec 28 Idea Pack add-on programs and print the ET IFT cutoff countdown."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner, render_dec28_addons
+
+    banner = ift_cutoff_countdown_banner()
+    rendered = render_dec28_addons(out_dir)
+    typer.echo(banner["banner"])
+    typer.echo(json.dumps(rendered, indent=2))
+    typer.echo(NOT_ADVICE)
+
+
+@app.command("dec26-addons")
+def dec26_addons(
+    out: Path = typer.Option(Path("dec26-addons"), "--out", help="Local folder for the Dec 26 add-on pages."),
+) -> None:
+    """Write the Dec 26 offline add-on pages (IFT desk, vintage replay, weather map, journal, glidepath, and the rest)."""
+    from tsppredictor.dec26_pack import write_addon_pages
+
+    written = write_addon_pages(out)
+    typer.echo(f"Wrote {len(written)} files to {out} (nothing sent anywhere).")
+
+
+@app.command("lookahead-leak")
+def lookahead_leak(loc: int = typer.Option(400, help="Decision row whose future prices are poisoned.")) -> None:
+    """Lookahead Leak Detector: mutate future prices and assert past feature rows do not change."""
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.dec26_pack import lookahead_leak_detector
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+
+    def features_fn(px):
+        return build_features(px, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+
+    result = lookahead_leak_detector(features_fn, prices, loc=loc)
+    typer.echo(json.dumps(result, indent=2))
+    if not result["ok"]:
+        raise typer.Exit(code=1)

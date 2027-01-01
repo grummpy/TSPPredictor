@@ -51,3 +51,42 @@ def fetch(session=None, timeout: float = 60.0) -> dict:
     path = cache_dir() / "h15_ddp.csv"
     frame.to_csv(path, index=False)
     return {"rows": len(frame), "path": str(path), "columns": list(frame.columns)}
+
+def check_yield_curve_interpolation(
+    frame: pd.DataFrame,
+    tenors: tuple[str, ...] = ("ust_3m", "ust_2y", "ust_10y"),
+) -> dict:
+    """Explicitly flag missing Treasury tenors instead of silently forward-filling across holidays."""
+    df = frame.copy()
+    if "date" in df.columns:
+        dates = pd.Series(pd.to_datetime(df["date"], errors="coerce")).reset_index(drop=True)
+    else:
+        dates = pd.Series(pd.to_datetime(df.index, errors="coerce")).reset_index(drop=True)
+    present_tenors = [t for t in tenors if t in df.columns]
+    missing_columns = [t for t in tenors if t not in df.columns]
+    flagged_rows = []
+    missing_counts: dict[str, int] = {}
+    for tenor in present_tenors:
+        vals = pd.to_numeric(df[tenor], errors="coerce")
+        missing_counts[tenor] = int(vals.isna().sum())
+    if present_tenors:
+        numeric = df[present_tenors].apply(pd.to_numeric, errors="coerce")
+        for pos, (_, row) in enumerate(numeric.iterrows()):
+            missing = [t for t in present_tenors if pd.isna(row[t])]
+            if missing:
+                dt = dates.iloc[pos]
+                flagged_rows.append({
+                    "date": dt.date().isoformat() if pd.notna(dt) else str(pos),
+                    "missing_tenors": missing,
+                    "partial_curve": len(missing) < len(present_tenors),
+                })
+    return {
+        "clean": len(missing_columns) == 0 and len(flagged_rows) == 0,
+        "checked_tenors": present_tenors,
+        "missing_columns": missing_columns,
+        "missing_counts": missing_counts,
+        "flagged_row_count": len(flagged_rows),
+        "partial_curve_count": sum(1 for r in flagged_rows if r["partial_curve"]),
+        "flagged_rows": flagged_rows[:50],
+        "policy": "explicit_flag_no_silent_ffill",
+    }
