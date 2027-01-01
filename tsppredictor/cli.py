@@ -40,6 +40,12 @@ def make_server(port: int) -> ThreadingHTTPServer:
 @app.callback()
 def main() -> None:
     """Educational TSP decision support. Not financial advice."""
+    from tsppredictor.provenance import require_snapshot_manifest
+
+    try:
+        require_snapshot_manifest()
+    except FileNotFoundError:
+        return
 
 
 @app.command("research-lab")
@@ -140,13 +146,38 @@ def refresh_reflection_news() -> None:
 
 
 @app.command()
-def build() -> None:
-    """Run the walk-forward models and write dist/."""
-    from tsppredictor.build import run_build
+def build(
+    diff: bool = typer.Option(False, "--diff", help="Dry-run diff preview vs previous saved report before exporting."),
+) -> None:
+    """Run the walk-forward models and write dist/ (or preview diff with --diff)."""
+    import os
+    import tempfile
 
+    from tsppredictor.build import run_build
+    from tsppredictor.dec28_pack import dry_run_allocation_diff, ift_cutoff_countdown_banner
+
+    prev_path = dist_dir() / "data" / "today.json"
+    previous = json.loads(prev_path.read_text(encoding='utf-8')) if prev_path.exists() else None
+    if diff:
+        with tempfile.TemporaryDirectory(prefix='tsp-diff-') as tmp:
+            prev_env = os.environ.get("TSP_DIST_DIR")
+            os.environ["TSP_DIST_DIR"] = tmp
+            try:
+                result = run_build()
+            finally:
+                if prev_env is None:
+                    os.environ.pop("TSP_DIST_DIR", None)
+                else:
+                    os.environ["TSP_DIST_DIR"] = prev_env
+        preview = dry_run_allocation_diff(result["today"], previous)
+        typer.echo(preview["preview_text"])
+        typer.echo(ift_cutoff_countdown_banner()["banner"])
+        typer.echo(NOT_ADVICE)
+        return
     result = run_build()
     today = result["today"]
     typer.echo(f"data_as_of {result['meta']['data_as_of']} signal {today['fund']} stance {today['stance']}")
+    typer.echo(ift_cutoff_countdown_banner()["banner"])
     typer.echo(NOT_ADVICE)
 
 
@@ -518,6 +549,158 @@ def dec01_addons(
         sim = d.retirement_year_simulator(d._clean(snap.daily[lcols]), 15, 50_000)
         (out / "retirement-year-simulator.json").write_text(json.dumps(sim, indent=2), encoding="utf-8")
     typer.echo(f"Wrote {len(list(out.iterdir()))} files to {out} (nothing sent anywhere).")
+
+dec31_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Dec 31 idea pack: signal explainers, stale alarms, seed bands, paper IFT diary, model cards, and HUD feed.",
+)
+app.add_typer(dec31_app, name="dec31")
+
+
+@dec31_app.command("explain-signal")
+def dec31_explain_signal(
+    date_a: str = typer.Argument(..., help="Earlier date YYYY-MM-DD."),
+    date_b: str = typer.Argument(..., help="Later date YYYY-MM-DD."),
+    fund: str = typer.Option("", help="Optional single fund (G, F, C, S, I)."),
+) -> None:
+    """List causal drivers that moved fund signal(s) between two dates."""
+    from tsppredictor.dec31_pack import explain_signal_change
+
+    res = explain_signal_change(date_a, date_b, fund=fund or None)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@dec31_app.command("stale-series")
+def dec31_stale_series(
+    max_age_days: int = typer.Option(30, "--max-age-days", help="Freshness limit in days."),
+) -> None:
+    """List snapshot series past their freshness limit."""
+    from tsppredictor.dec31_pack import list_stale_series
+
+    typer.echo(json.dumps(list_stale_series(max_age_days), indent=2))
+
+
+@dec31_app.command("next-ift")
+def dec31_next_ift(
+    as_of: str = typer.Argument(..., help="Reference date YYYY-MM-DD."),
+    used: int = typer.Option(0, "--used", help="Unrestricted IFTs already posted this month (0, 1, or 2)."),
+) -> None:
+    """Show next allowed unrestricted IFT date and 12:00 ET cutoff."""
+    from tsppredictor.dec31_pack import next_ift_window
+
+    typer.echo(json.dumps(next_ift_window(as_of, monthly_unrestricted_used=used), indent=2))
+
+
+@dec31_app.command("macro-weights")
+def dec31_macro_weights() -> None:
+    """Show macro scorecard inputs, scores, and disclosed weights."""
+    from tsppredictor.dec31_pack import macro_scorecard_with_weights
+
+    typer.echo(json.dumps(macro_scorecard_with_weights(), indent=2))
+
+
+@dec31_app.command("fold-leak")
+def dec31_fold_leak(
+    study_id: str = typer.Argument("default-study", help="Study identifier."),
+    out: Path = typer.Option(None, "--out", help="Optional directory to export dated JSON/MD reports."),
+) -> None:
+    """Run per-fold leakage verification (and optionally export dated report files)."""
+    from tsppredictor.dec31_pack import export_fold_leak_report, fold_leak_report
+
+    if out is not None:
+        res = export_fold_leak_report(study_id, out)
+    else:
+        res = fold_leak_report(study_id)
+    typer.echo(json.dumps(res, indent=2))
+
+
+@dec31_app.command("weekly-digest")
+def dec31_weekly_digest(
+    out: Path = typer.Option(Path("dist/weekly-signal-digest.md"), "--out", help="Local Markdown output path."),
+    study_id: str = typer.Option("weekly-digest", "--study-id"),
+) -> None:
+    """Write a local-only Friday/weekly signal digest file (never sent anywhere)."""
+    from tsppredictor.dec31_pack import write_weekly_signal_digest
+
+    typer.echo(json.dumps(write_weekly_signal_digest(out, study_id=study_id), indent=2))
+
+
+@dec31_app.command("model-card")
+def dec31_model_card(
+    study_id: str = typer.Argument("tsp-baseline", help="Study identifier."),
+    out: Path = typer.Option(None, "--out", help="Optional Markdown file path."),
+) -> None:
+    """Generate a Markdown model card with data period, trial count, leakage status, and limits."""
+    from tsppredictor.dec31_pack import generate_model_card
+
+    res = generate_model_card(study_id, output_path=out)
+    typer.echo(res["markdown"] if out is None else json.dumps({k: v for k, v in res.items() if k != "markdown"}, indent=2))
+
+
+@dec31_app.command("hud-card")
+def dec31_hud_card(
+    out: Path = typer.Option(None, "--out", help="Optional local JSON path for Decker HUD feed."),
+    study_id: str = typer.Option("daily-signal", "--study-id"),
+) -> None:
+    """Generate the local Decker HUD JSON signal card feed."""
+    from tsppredictor.connectors.dec31 import build_decker_hud_signal_card
+
+    typer.echo(json.dumps(build_decker_hud_signal_card(study_id=study_id, output_path=out), indent=2))
+
+
+@dec31_app.command("seed-sweep")
+def dec31_seed_sweep(
+    fund: str = typer.Argument("C", help="Fund symbol (G, F, C, S, I)."),
+    seeds: int = typer.Option(20, "--seeds", help="Number of deterministic CPU seeds."),
+    out: Path = typer.Option(None, "--out", help="Optional JSON output path."),
+) -> None:
+    """Run a CPU-only multi-seed stability sweep for a fund."""
+    from tsppredictor.dec31_pack import run_seed_sweep
+
+    typer.echo(json.dumps(run_seed_sweep(fund, seeds=seeds, output_path=out), indent=2))
+@app.command("dec28")
+def dec28_addons(
+    out_dir: Path = typer.Option(Path("dist/dec28"), "--out-dir", help="Output folder for Dec 28 add-on reports."),
+) -> None:
+    """Render the 10 Dec 28 Idea Pack add-on programs and print the ET IFT cutoff countdown."""
+    from tsppredictor.dec28_pack import ift_cutoff_countdown_banner, render_dec28_addons
+
+    banner = ift_cutoff_countdown_banner()
+    rendered = render_dec28_addons(out_dir)
+    typer.echo(banner["banner"])
+    typer.echo(json.dumps(rendered, indent=2))
+    typer.echo(NOT_ADVICE)
+
+
+@app.command("dec26-addons")
+def dec26_addons(
+    out: Path = typer.Option(Path("dec26-addons"), "--out", help="Local folder for the Dec 26 add-on pages."),
+) -> None:
+    """Write the Dec 26 offline add-on pages (IFT desk, vintage replay, weather map, journal, glidepath, and the rest)."""
+    from tsppredictor.dec26_pack import write_addon_pages
+
+    written = write_addon_pages(out)
+    typer.echo(f"Wrote {len(written)} files to {out} (nothing sent anywhere).")
+
+
+@app.command("lookahead-leak")
+def lookahead_leak(loc: int = typer.Option(400, help="Decision row whose future prices are poisoned.")) -> None:
+    """Lookahead Leak Detector: mutate future prices and assert past feature rows do not change."""
+    from tsppredictor.data.snapshot import load_snapshot
+    from tsppredictor.dec26_pack import lookahead_leak_detector
+    from tsppredictor.features.pipeline import build_features
+
+    snap = load_snapshot()
+    prices = snap.daily[["G", "F", "C", "S", "I"]]
+
+    def features_fn(px):
+        return build_features(px, snap.h15, snap.bls, snap.gpr_daily, snap.events)
+
+    result = lookahead_leak_detector(features_fn, prices, loc=loc)
+    typer.echo(json.dumps(result, indent=2))
+    if not result["ok"]:
+        raise typer.Exit(code=1)
 
 
 @app.command("jan01-addons")

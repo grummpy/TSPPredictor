@@ -25,7 +25,7 @@ def _setup_hint() -> str | None:
     return alfred_setup_hint({"available": False})
 
 
-def replay(snap=None, first_print=None) -> dict:
+def replay(snap=None, first_print=None, decision_cutoff=None) -> dict:
     from tsppredictor.data.snapshot import load_snapshot
 
     snap = snap or load_snapshot()
@@ -35,9 +35,18 @@ def replay(snap=None, first_print=None) -> dict:
         return {"available": False, "connector_enabled": enabled(), "gap_report": gap,
                 "message": "No cached ALFRED first prints. Set FRED_API_KEY and run `tsp update --alfred --skip-tsp`.",
                 "setup_hint": _setup_hint(), "not_advice": NOT_ADVICE}
+    leakage_guard = None
+    if decision_cutoff is not None:
+        leakage_guard = assert_no_vintage_leakage(first_print, decision_cutoff)
+
+    from tsppredictor.dec26_pack import gate_bls_as_of
+
+    as_of = pd.Timestamp(snap.daily.index.max()).date()
+    gated_revised = gate_bls_as_of(snap.bls, as_of)
+    gated_first = gate_bls_as_of(apply_first_print(snap.bls, first_print), as_of)
     px = monthly_price_index(snap.monthly)
-    revised = build_monthly_features(snap.monthly, snap.h15, snap.bls, snap.gpr_monthly)
-    first = build_monthly_features(snap.monthly, snap.h15, apply_first_print(snap.bls, first_print), snap.gpr_monthly)
+    revised = build_monthly_features(snap.monthly, snap.h15, gated_revised, snap.gpr_monthly)
+    first = build_monthly_features(snap.monthly, snap.h15, gated_first, snap.gpr_monthly)
     rows = []
     for rule_id in RULES:
         a = drift_vs_constant(rule_id, revised, px)
@@ -47,4 +56,49 @@ def replay(snap=None, first_print=None) -> dict:
                      "revised_cagr": a["price_drift"]["cagr"], "first_print_cagr": b["price_drift"]["cagr"],
                      "cagr_change": b["price_drift"]["cagr"] - a["price_drift"]["cagr"],
                      "months_with_different_holdings": changed})
-    return {"available": True, "gap_report": gap, "rows": rows, "not_advice": NOT_ADVICE}
+    return {"available": True, "gap_report": gap, "leakage_guard": leakage_guard, "rows": rows, "not_advice": NOT_ADVICE}
+
+class VintageLeakageError(ValueError):
+    """Raised when an ALFRED vintage timestamp is on or after the decision cutoff date."""
+
+
+def assert_no_vintage_leakage(
+    first_print: dict[str, pd.DataFrame],
+    decision_cutoff: str | pd.Timestamp,
+) -> dict:
+    """Assert every ALFRED macro series timestamp strictly precedes ``decision_cutoff``.
+
+    Checks ``realtime_start`` / ``vintage_date`` / ``known_on`` columns when present,
+    as well as the observation ``date`` / ``month`` column. Raises ``VintageLeakageError``
+    on any row whose timestamp is >= ``decision_cutoff``.
+    """
+    cutoff = pd.Timestamp(decision_cutoff)
+    checked_rows = 0
+    series_checked = []
+    for series_id, df in (first_print or {}).items():
+        if df is None or len(df) == 0:
+            continue
+        series_checked.append(str(series_id))
+        ts_cols = [c for c in ("first_published", "realtime_start", "vintage_date", "known_on", "release_date", "date", "month") if c in df.columns]
+        if not ts_cols and isinstance(df.index, pd.DatetimeIndex):
+            bad = df.index[df.index >= cutoff]
+            checked_rows += len(df)
+            if len(bad) > 0:
+                raise VintageLeakageError(
+                    f"Look-ahead leakage in {series_id}: timestamp {bad[0].date()} >= decision cutoff {cutoff.date()}"
+                )
+            continue
+        for col in ts_cols:
+            parsed = pd.to_datetime(df[col], errors="coerce").dropna()
+            checked_rows += len(parsed)
+            bad = parsed[parsed >= cutoff]
+            if len(bad) > 0:
+                raise VintageLeakageError(
+                    f"Look-ahead leakage in {series_id}.{col}: {bad.iloc[0].date()} >= decision cutoff {cutoff.date()}"
+                )
+    return {
+        "passed": True,
+        "decision_cutoff": cutoff.date().isoformat(),
+        "series_checked": series_checked,
+        "checked_rows": checked_rows,
+    }

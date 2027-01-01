@@ -45,3 +45,44 @@ def empirical_next_day_i(prices: pd.DataFrame, c_threshold: float = 0.02) -> dic
 
 def toy_buy_i_after_c_up() -> dict:
     return stale_price_diagnostic(asset="I", trigger="buy I after a big C up day", hold_sessions=1)
+
+def regime_win_rate_with_sample_warning(
+    episodes: list[dict] | dict[str, list[float]],
+    min_n: int = 15,
+) -> list[dict]:
+    """Display historical episode count beside every regime win-rate whenever N < ``min_n``."""
+    grouped: dict[str, list[float]] = {}
+    if isinstance(episodes, dict):
+        for regime, vals in episodes.items():
+            grouped[str(regime)] = [float(v) for v in vals]
+    else:
+        for row in episodes:
+            regime = str(row.get("regime", "Unknown"))
+            val = row.get("return") if "return" in row else row.get("won", 0.0)
+            grouped.setdefault(regime, []).append(float(val))
+    out = []
+    for regime, vals in sorted(grouped.items()):
+        n = len(vals)
+        wins = sum(1 for v in vals if v > 0)
+        win_rate = (wins / n) if n else None
+        small = n < min_n
+        warning = (
+            f"Small sample (N={n} < {min_n}): regime win-rate is noisy and unreliable."
+            if small
+            else None
+        )
+        display = (
+            f"{win_rate:.1%} (N={n} — SMALL SAMPLE < {min_n})"
+            if (win_rate is not None and small)
+            else (f"{win_rate:.1%} (N={n})" if win_rate is not None else f"N/A (N={n})")
+        )
+        out.append({
+            "regime": regime,
+            "episode_count": n,
+            "win_rate": round(win_rate, 6) if win_rate is not None else None,
+            "small_sample": small,
+            "min_n": min_n,
+            "warning": warning,
+            "display": display,
+        })
+    return out
