@@ -50,6 +50,17 @@ def test_verify_and_check_cli_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "user_dir", lambda: user)
     monkeypatch.setattr(rc, "_eastern_today", lambda: date(2026, 12, 1))
     monkeypatch.setattr(rc, "repo_root", lambda: tmp_path)
+    # The Dec 7-9 pack made `tsp check` refuse a signal when prices are more than 7 Eastern days
+    # old, so date this fixture's signal today to keep testing the fresh-data round trip.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    fresh = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    today_path = dist / "data" / "today.json"
+    today_payload = json.loads(today_path.read_text(encoding="utf-8"))
+    today_payload.update({"data_as_of": fresh, "signal_date": fresh})
+    today_path.write_text(json.dumps(today_payload), encoding="utf-8")
+    stamp_outputs(dist)
 
     res = RUNNER.invoke(cli.app, ["check"])
     assert res.exit_code == 0, res.output
