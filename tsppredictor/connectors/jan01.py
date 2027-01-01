@@ -367,11 +367,16 @@ def sktime_publication_safe_forecast(
 ) -> dict[str, Any]:
     """Publication-date-safe exponential smoothing forecast (sktime-compatible interface)."""
     s = pd.Series(series).astype(float)
-    if available_dates is not None and as_of is not None:
+    if as_of is not None:
         cutoff = pd.Timestamp(as_of)
-        avail = pd.to_datetime(available_dates)
-        mask = avail <= cutoff
-        s = s.loc[mask.to_numpy()]
+        if available_dates is not None:
+            avail = pd.to_datetime(available_dates)
+            mask = avail <= cutoff
+            s = s.loc[mask.to_numpy()]
+        elif isinstance(s.index, pd.DatetimeIndex):
+            s = s.loc[s.index <= cutoff]
+        else:
+            raise ValueError("as_of requires available_dates or a DatetimeIndex on series")
     s = s.dropna()
     if len(s) < 2:
         raise ValueError("need at least 2 published observations before as_of")

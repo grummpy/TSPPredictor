@@ -471,3 +471,20 @@ def test_fn8_attribute_transfer_applies_after_posting_close() -> None:
     assert res["total_return"] == pytest.approx(0.10, abs=1e-9)
     assert res["by_fund"]["C"] == pytest.approx(0.10, abs=1e-9)
     assert res["by_fund"]["G"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_imp3_noon_cutoff_month_end_rollover() -> None:
+    # Friday 2026-07-31: before-noon posts in July (quota full -> rejected), after-noon posts in August (fresh quota -> accepted)
+    res = j.noon_cutoff_two_account_view("2026-07-31", "S", civilian_prior_used=2, uniformed_prior_used=0)
+    assert res["accounts"]["civilian"]["before_noon_et"]["accepted"] is False
+    assert res["accounts"]["civilian"]["after_noon_et"]["accepted"] is True
+    assert res["accounts"]["civilian"]["after_noon_et"]["posting_date"].startswith("2026-08-")
+
+
+def test_sktime_forecast_enforces_as_of_without_available_dates() -> None:
+    idx = pd.to_datetime(["2026-01-01", "2026-02-01", "2026-03-01", "2026-06-01"])
+    s = pd.Series([1.0, 1.1, 1.2, 99.0], index=idx)
+    res = conn.sktime_publication_safe_forecast(s, as_of="2026-04-01", horizon=2)
+    assert res["observations_used"] == 3
+    with pytest.raises(ValueError, match="available_dates"):
+        conn.sktime_publication_safe_forecast(pd.Series([1.0, 1.1, 1.2]), as_of="2026-04-01")

@@ -685,9 +685,8 @@ def noon_cutoff_two_account_view(
         for label, dt in (("before_noon_et", before_dt), ("after_noon_et", after_dt)):
             book = TransferBook(calendar=cal)
             book.set_initial(acct, cur)
-            post_day = cal.posting_date(dt)
-            month_key = f"{post_day.year:04d}-{post_day.month:02d}"
-            book.unrestricted[acct][month_key] = int(used)
+            request_month_key = f"{day.year:04d}-{day.month:02d}"
+            book.unrestricted[acct][request_month_key] = int(used)
             res = book.request(acct, dt, target)
             acct_out[label] = {
                 "request_et": dt.isoformat(),
