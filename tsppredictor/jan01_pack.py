@@ -825,7 +825,8 @@ def missing_vix_fallback_banner(
 ) -> dict[str, Any]:
     """Improvement #7: Flag when vol_level falls back to 20-session realized C Fund volatility."""
     c_px = prices["C"].astype(float)
-    c_rv20 = c_px.pct_change().rolling(20, min_periods=20).std(ddof=1) * math.sqrt(252.0) * 100.0
+    # Decimal annualized units, matching features/pipeline.py::_realized_vol and its vol_level fallback.
+    c_rv20 = c_px.pct_change().rolling(20, min_periods=20).std(ddof=1) * math.sqrt(252.0)
     vix_present = vix is not None and not vix.dropna().empty
     if not vix_present:
         vol_level = c_rv20
@@ -833,7 +834,7 @@ def missing_vix_fallback_banner(
         active = True
         message = (
             "Cached Cboe VIX data is absent; vol_level is using 20-session realized C Fund "
-            "volatility (annualized %) as an offline fallback."
+            "volatility (annualized, decimal units) as an offline fallback."
         )
     else:
         aligned = vix.reindex(prices.index).astype(float)

@@ -575,3 +575,36 @@ def test_riskfolio_rejects_infeasible_max_weight() -> None:
     rets = pd.DataFrame({"A": [0.01, -0.01, 0.02, 0.0, 0.01], "B": [0.0, 0.01, -0.01, 0.01, 0.0]})
     with pytest.raises(ValueError, match="infeasible max_weight"):
         conn.riskfolio_constrained_allocation(rets, max_vol=0.20, max_weight=0.4)
+
+
+
+def test_codex_fdic_rate_units_are_explicit() -> None:
+    csv_plain = "as_of,product,national_rate\n2026-12-15,Savings,0.42\n2026-12-15,12-Month CD,0.51\n"
+    pct = conn.parse_fdic_deposit_rates(csv_plain, g_fund_annual_yield=0.042)
+    assert pct["rows"][0]["national_rate"] == pytest.approx(0.0042)
+    assert pct["rows"][1]["national_rate"] == pytest.approx(0.0051)
+    assert pct["rows"][0]["g_fund_spread"] == pytest.approx(0.0378)
+    dec = conn.parse_fdic_deposit_rates(csv_plain, rate_unit="decimal")
+    assert dec["rows"][0]["national_rate"] == pytest.approx(0.42)
+    suffixed = conn.parse_fdic_deposit_rates(
+        "as_of,product,national_rate\n2026-12-15,Savings,0.42%\n", rate_unit="decimal"
+    )
+    assert suffixed["rows"][0]["national_rate"] == pytest.approx(0.0042)
+    with pytest.raises(ValueError, match="rate_unit"):
+        conn.parse_fdic_deposit_rates(csv_plain, rate_unit="bps")
+    via_conn = conn.call(
+        "fdic_deposit_rates", enabled=True, params={"raw_csv": csv_plain, "g_fund_annual_yield": 0.042}
+    )
+    assert via_conn["data"]["rows"][0]["national_rate"] == pytest.approx(0.0042)
+
+
+def test_codex_vix_fallback_matches_feature_pipeline_units(sample_prices: pd.DataFrame) -> None:
+    from tsppredictor.features.pipeline import _realized_vol
+
+    px = sample_prices.iloc[:60]
+    res = j.missing_vix_fallback_banner(px, vix=None)
+    expected = _realized_vol(px["C"].astype(float).pct_change(), 20)
+    pd.testing.assert_series_equal(
+        res["vol_level"].astype(float), expected.astype(float), check_names=False
+    )
+    assert float(res["vol_level"].dropna().max()) < 1.0

@@ -149,7 +149,11 @@ def call(
             if fetch is None:
                 raise ValueError("fdic_deposit_rates needs raw_csv or a fetch callable")
             raw = fetch({"url": spec["url"], "params": p})
-        data = parse_fdic_deposit_rates(raw, g_fund_annual_yield=p.get("g_fund_annual_yield"))
+        data = parse_fdic_deposit_rates(
+            raw,
+            g_fund_annual_yield=p.get("g_fund_annual_yield"),
+            rate_unit=str(p.get("rate_unit", "percent")),
+        )
     elif cid == "numpyro_regime":
         data = numpyro_probabilistic_regimes(
             p["returns"],
@@ -436,8 +440,17 @@ def parse_fdic_deposit_rates(
     raw_csv: str,
     *,
     g_fund_annual_yield: float | None = None,
+    rate_unit: str = "percent",
 ) -> dict[str, Any]:
-    """Parse FDIC national deposit rate CSV into G Fund educational cash context."""
+    """Parse FDIC national deposit rate CSV into G Fund educational cash context.
+
+    rate_unit declares the unit of unsuffixed rate values: "percent"
+    (percentage points, the FDIC convention and the default) or "decimal"
+    (e.g. 0.0042 for 0.42%). A value written with a % suffix is always read
+    as percentage points. Units are never inferred from a value's magnitude.
+    """
+    if rate_unit not in ("percent", "decimal"):
+        raise ValueError(f"rate_unit must be 'percent' or 'decimal', got {rate_unit!r}")
     rows: list[dict[str, Any]] = []
     reader = csv.DictReader(io.StringIO(raw_csv.strip()))
     for r in reader:
@@ -448,7 +461,7 @@ def parse_fdic_deposit_rates(
         if not product or not rate_str:
             continue
         raw_val = float(rate_str)
-        rate = raw_val / 100.0 if (has_pct or raw_val > 0.5) else raw_val
+        rate = raw_val / 100.0 if (has_pct or rate_unit == "percent") else raw_val
         entry: dict[str, Any] = {
             "as_of": (r.get("as_of") or r.get("date") or "").strip(),
             "product": product,
