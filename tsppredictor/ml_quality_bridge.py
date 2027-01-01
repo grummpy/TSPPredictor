@@ -164,10 +164,12 @@ def _fallback_pretrain_gate(
         d_ts = pd.to_datetime(combined[decision_time_col])
         f_ts = pd.to_datetime(combined[feature_time_col])
         bad = int((f_ts > d_ts).sum())
+        missing_ts = int((d_ts.isna() | f_ts.isna()).sum())
+        bad += missing_ts
         record(
             "asofjoinguard",
             "PASS" if bad == 0 else "FAIL",
-            f"violations={bad}",
+            f"violations={bad}, missing_timestamps={missing_ts}",
             "All feature timestamps precede decision timestamps" if bad == 0 else f"Found {bad} future join(s)",
             {"ok": bad == 0, "violations": bad},
         )

@@ -608,3 +608,52 @@ def test_codex_vix_fallback_matches_feature_pipeline_units(sample_prices: pd.Dat
         res["vol_level"].astype(float), expected.astype(float), check_names=False
     )
     assert float(res["vol_level"].dropna().max()) < 1.0
+
+
+
+def test_codex_bootstrap_pairs_series_by_session(sample_prices: pd.DataFrame) -> None:
+    rc = sample_prices["C"].pct_change().dropna()
+    rg = sample_prices["G"].pct_change().dropna()
+    base = j.bootstrap_paired_strategy_difference(rc, rg, block_size=21, n_boot=200, seed=3)
+    shuffled = j.bootstrap_paired_strategy_difference(
+        rc, rg.iloc[::-1], block_size=21, n_boot=200, seed=3
+    )
+    assert shuffled["annualized_diff"] == pytest.approx(base["annualized_diff"])
+    assert shuffled["ci95"] == pytest.approx(base["ci95"])
+    partial = j.bootstrap_paired_strategy_difference(
+        rc.iloc[10:], rg.iloc[:-5], block_size=21, n_boot=200, seed=3
+    )
+    expected = j.bootstrap_paired_strategy_difference(
+        rc.iloc[10:-5].to_numpy(), rg.iloc[10:-5].to_numpy(), block_size=21, n_boot=200, seed=3
+    )
+    assert partial["annualized_diff"] == pytest.approx(expected["annualized_diff"])
+    assert partial["ci95"] == pytest.approx(expected["ci95"])
+
+
+def test_codex_fallback_gate_rejects_missing_timestamps(
+    sample_ml_split: tuple[pd.DataFrame, pd.DataFrame],
+) -> None:
+    from tsppredictor import ml_quality_bridge as bridge
+
+    tr, te = sample_ml_split
+    bad_te = te.copy()
+    bad_te["feature_date"] = None
+    res = bridge._fallback_pretrain_gate(
+        tr,
+        bad_te,
+        model_name="t",
+        feature_cols=["c_mom_21", "c_rv20"],
+        decision_time_col="decision_date",
+        feature_time_col="feature_date",
+        label_col="label",
+        prob_col="prob",
+        group_col=None,
+        reference_date="2027-01-01",
+        last_obs_date=None,
+        freshness_sla_days=5,
+        min_sample_n=30,
+        max_ece=0.10,
+        leak_threshold=0.95,
+    )
+    asof = [c for c in res["checks"] if c["module"] == "asofjoinguard"][0]
+    assert asof["status"] == "FAIL"

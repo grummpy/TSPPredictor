@@ -480,7 +480,25 @@ def bootstrap_paired_strategy_difference(
     n_boot: int = 400,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Compute a vectorized paired block-bootstrap interval for strategy A minus strategy B."""
+    """Compute a vectorized paired block-bootstrap interval for strategy A minus strategy B.
+
+    When both inputs are pandas Series they are paired by index label: only
+    sessions present in both are kept, in chronological index order. Array
+    inputs are paired positionally.
+    """
+    if isinstance(a, pd.Series) and isinstance(b, pd.Series):
+        sa = a.astype(float).sort_index()
+        sb = b.astype(float).sort_index()
+        if not sa.index.is_unique or not sb.index.is_unique:
+            raise ValueError("strategy return series indexes must have unique session labels")
+        common = sa.index.intersection(sb.index).sort_values()
+        if len(common) < len(sa) or len(common) < len(sb):
+            sa = sa.loc[common]
+            sb = sb.loc[common]
+        else:
+            sb = sb.reindex(common)
+            sa = sa.reindex(common)
+        a, b = sa.to_numpy(dtype=float), sb.to_numpy(dtype=float)
     ra = np.asarray(a, dtype=float)
     rb = np.asarray(b, dtype=float)
     if ra.shape != rb.shape:
