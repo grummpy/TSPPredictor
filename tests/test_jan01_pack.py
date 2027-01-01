@@ -692,3 +692,15 @@ def test_codex_verdict_distance_rejects_other_dsr_thresholds() -> None:
     assert ok["verdict"] == "Beat"
     with pytest.raises(ValueError, match="dsr_threshold"):
         j.verdict_distance_indicators(0.04, [0.01, 0.07], 0.96, dsr_threshold=0.99)
+
+
+def test_codex_snapshot_validation_rejects_nonfinite_prices(sample_prices: pd.DataFrame) -> None:
+    base = sample_prices.iloc[:40].copy()
+    assert j.validate_share_price_monotonic_dates(base)["valid"] is True
+    for bad_value in (np.nan, np.inf, "n/a"):
+        snap = base.copy()
+        snap["C"] = snap["C"].astype(object)
+        snap.iloc[5, snap.columns.get_loc("C")] = bad_value
+        res = j.validate_share_price_monotonic_dates(snap)
+        assert res["valid"] is False
+        assert any("non-finite" in i for i in res["issues"])

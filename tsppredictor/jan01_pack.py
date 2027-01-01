@@ -351,12 +351,17 @@ def validate_share_price_monotonic_dates(
 
     fund_cols = [c for c in FUNDS if c in snapshot.columns]
     nonpositive: dict[str, int] = {}
+    nonfinite: dict[str, int] = {}
     for col in fund_cols:
         s = pd.to_numeric(snapshot[col], errors="coerce")
         bad = int((s.dropna() <= 0).sum())
         if bad > 0:
             nonpositive[col] = bad
             issues.append(f"{col} has {bad} non-positive price(s)")
+        missing = int((~np.isfinite(s.to_numpy(dtype=float))).sum())
+        if missing > 0:
+            nonfinite[col] = missing
+            issues.append(f"{col} has {missing} missing or non-finite price(s)")
 
     freshness_gate = None
     if as_of is not None and len(dates) >= 2:

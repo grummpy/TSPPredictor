@@ -530,9 +530,11 @@ def jan01_addons(
     from tsppredictor.data.snapshot import load_snapshot
 
     snap = load_snapshot()
-    prices = snap.daily[["G", "F", "C", "S", "I"]].dropna()
+    raw_prices = snap.daily[["G", "F", "C", "S", "I"]]
+    prices = raw_prices.dropna()
     out.mkdir(parents=True, exist_ok=True)
-    validation = j.validate_share_price_monotonic_dates(prices, as_of=as_of)
+    # Validate the raw rows so missing or non-finite prices are reported instead of dropped.
+    validation = j.validate_share_price_monotonic_dates(raw_prices, as_of=as_of)
     corr_map = j.fund_correlation_weather_map(prices, window=min(63, max(10, len(prices) - 2)))
     museum = j.retired_lifecycle_fund_museum()
     packet = j.export_hud_reconciliation_packet(
