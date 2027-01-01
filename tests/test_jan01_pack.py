@@ -569,3 +569,9 @@ def test_fallback_gate_rejects_nan_probabilities(sample_ml_split: tuple[pd.DataF
     assert res["verdict"] == "BLOCK"
     cal = [c for c in res["checks"] if c["module"] == "calibrationcard"][0]
     assert cal["status"] == "FAIL"
+
+
+def test_riskfolio_rejects_infeasible_max_weight() -> None:
+    rets = pd.DataFrame({"A": [0.01, -0.01, 0.02, 0.0, 0.01], "B": [0.0, 0.01, -0.01, 0.01, 0.0]})
+    with pytest.raises(ValueError, match="infeasible max_weight"):
+        conn.riskfolio_constrained_allocation(rets, max_vol=0.20, max_weight=0.4)

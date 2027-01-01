@@ -240,6 +240,8 @@ def riskfolio_constrained_allocation(
     mu = df.mean().to_numpy(dtype=float) * 252.0
     cov = df.cov().to_numpy(dtype=float) * 252.0
     k = len(cols)
+    if max_weight <= 0.0 or max_weight * k < 1.0 - 1e-9:
+        raise ValueError(f"infeasible max_weight={max_weight} for {k} funds (need max_weight * k >= 1)")
     w0 = np.full(k, 1.0 / k)
 
     def neg_ret(w: np.ndarray) -> float:
