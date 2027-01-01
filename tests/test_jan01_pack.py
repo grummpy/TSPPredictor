@@ -919,3 +919,38 @@ def test_openfigi_rejects_mismatched_response_length() -> None:
     for identifiers in (["ABC", "DEF"], []):
         with pytest.raises(ValueError, match="one entry per identifier"):
             conn.map_openfigi_identifiers(identifiers, response, lookup_date="2027-01-01")
+
+
+def test_codex_disagreement_excludes_unavailable_predictions() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=5)
+    g = [1.0, 0.0, 0.0, 0.0, 0.0]
+    c = [0.0, 0.0, 1.0, 0.0, 0.0]
+    missing = [np.nan] * 5
+    a = np.array([missing, g, c, g, [np.inf, 0, 0, 0, 0]], dtype=float)
+    b = np.array([missing, g, g, missing, c], dtype=float)
+    probs = {"a": a, "b": b}
+    res = j.measure_model_disagreement(probs)
+    expected = j.measure_model_disagreement({"a": a[1:3], "b": b[1:3]})
+    assert res["sessions"] == 5
+    assert res["evaluated_sessions"] == 2
+    assert res["unavailable_indices"] == [0, 3, 4]
+    assert res["unanimous_rate"] == 0.5
+    assert res["high_disagreement_indices"] == [2]
+    for key in ("mean_jsd", "max_jsd", "mean_tv"):
+        assert res[key] == pytest.approx(expected[key])
+    for key in ("jsd_per_session", "tv_per_session"):
+        assert [res[key][i] for i in (0, 3, 4)] == [None, None, None]
+        assert [res[key][1], res[key][2]] == pytest.approx(expected[key])
+
+    atlas = j.strategy_disagreement_atlas(dates, probs)
+    assert atlas["unavailable_sessions"] == 3
+    assert atlas["split_sessions"] == 1
+    assert atlas["atlas"][0]["picks"] == {"a": None, "b": None}
+    assert atlas["atlas"][3]["picks"] == {"a": "G", "b": None}
+    assert atlas["atlas"][3]["split"] is None
+    assert atlas["atlas"][3]["available"] is False
+
+    empty = j.measure_model_disagreement({"a": a[:1], "b": b[:1]})
+    assert empty["evaluated_sessions"] == 0
+    assert empty["unanimous_rate"] is None
+    assert empty["mean_jsd"] is None

@@ -208,46 +208,70 @@ def measure_model_disagreement(
     names = sorted(probabilities.keys())
     if len(names) < 2:
         raise ValueError("probabilities must contain at least 2 model components")
-    mats: list[np.ndarray] = []
     aligned = _align_probability_inputs(probabilities)
-    for name in names:
-        arr = aligned[name]
-        arr = np.clip(arr, 1e-12, 1.0)
-        arr = arr / arr.sum(axis=1, keepdims=True)
-        mats.append(arr)
-    shape = mats[0].shape
-    if any(m.shape != shape for m in mats):
+    raw = [aligned[name] for name in names]
+    shape = raw[0].shape
+    if any(m.shape != shape for m in raw):
         raise ValueError("all model probability matrices must have identical shape")
 
-    stacked = np.stack(mats, axis=0)  # (M, N, K)
-    mean_p = stacked.mean(axis=0)  # (N, K)
-    # Jensen-Shannon divergence across M models per session: H(mean) - mean(H(m))
-    h_mean = -np.sum(mean_p * np.log2(np.clip(mean_p, 1e-12, 1.0)), axis=1)
-    h_each = -np.sum(stacked * np.log2(np.clip(stacked, 1e-12, 1.0)), axis=2)  # (M, N)
-    jsd = np.maximum(h_mean - h_each.mean(axis=0), 0.0)
+    # Native walk-forward outputs contain NaN rows during warm-up and skipped folds.
+    valid = np.ones(shape[0], dtype=bool)
+    for m in raw:
+        valid &= np.all(np.isfinite(m) & (m >= 0), axis=1) & (np.sum(m, axis=1) > 0)
 
-    # Mean pairwise total variation distance
-    m_count = len(mats)
-    tv_sum = np.zeros(shape[0], dtype=float)
-    pairs = 0
-    for i in range(m_count):
-        for j in range(i + 1, m_count):
-            tv_sum += 0.5 * np.sum(np.abs(mats[i] - mats[j]), axis=1)
-            pairs += 1
-    mean_tv = tv_sum / max(pairs, 1)
+    def per_session(values: np.ndarray) -> list[float | None]:
+        result: list[float | None] = [None] * shape[0]
+        for i, value in zip(np.flatnonzero(valid), values):
+            result[int(i)] = float(value)
+        return result
 
-    top_choices = np.argmax(stacked, axis=2)  # (M, N)
-    unanimous = np.all(top_choices == top_choices[0:1, :], axis=0)
+    jsd: list[float | None] = [None] * shape[0]
+    tv: list[float | None] = [None] * shape[0]
+    unanimous_rate = mean_jsd = max_jsd = mean_tv = None
+    high: list[int] = []
+    if np.any(valid):
+        mats = []
+        for m in raw:
+            arr = np.clip(m[valid], 1e-12, 1.0)
+            mats.append(arr / arr.sum(axis=1, keepdims=True))
+        stacked = np.stack(mats, axis=0)  # (M, N_valid, K)
+        mean_p = stacked.mean(axis=0)
+        # Jensen-Shannon divergence across M models per session: H(mean) - mean(H(m))
+        h_mean = -np.sum(mean_p * np.log2(np.clip(mean_p, 1e-12, 1.0)), axis=1)
+        h_each = -np.sum(stacked * np.log2(np.clip(stacked, 1e-12, 1.0)), axis=2)
+        jsd_valid = np.maximum(h_mean - h_each.mean(axis=0), 0.0)
+
+        # Mean pairwise total variation distance
+        m_count = len(mats)
+        tv_sum = np.zeros(int(valid.sum()), dtype=float)
+        pairs = 0
+        for i in range(m_count):
+            for j in range(i + 1, m_count):
+                tv_sum += 0.5 * np.sum(np.abs(mats[i] - mats[j]), axis=1)
+                pairs += 1
+        tv_valid = tv_sum / max(pairs, 1)
+        top_choices = np.argmax(stacked, axis=2)
+        unanimous = np.all(top_choices == top_choices[0:1, :], axis=0)
+        jsd = per_session(jsd_valid)
+        tv = per_session(tv_valid)
+        unanimous_rate = float(np.mean(unanimous))
+        mean_jsd = float(np.mean(jsd_valid))
+        max_jsd = float(np.max(jsd_valid))
+        mean_tv = float(np.mean(tv_valid))
+        high = [int(i) for i in np.flatnonzero(valid)[~unanimous]]
+
     return {
         "models": names,
         "sessions": int(shape[0]),
-        "jsd_per_session": [float(v) for v in jsd],
-        "tv_per_session": [float(v) for v in mean_tv],
-        "unanimous_rate": float(np.mean(unanimous)),
-        "mean_jsd": float(np.mean(jsd)),
-        "max_jsd": float(np.max(jsd)),
-        "mean_tv": float(np.mean(mean_tv)),
-        "high_disagreement_indices": [int(i) for i in np.where(~unanimous)[0]],
+        "evaluated_sessions": int(valid.sum()),
+        "unavailable_indices": [int(i) for i in np.flatnonzero(~valid)],
+        "jsd_per_session": jsd,
+        "tv_per_session": tv,
+        "unanimous_rate": unanimous_rate,
+        "mean_jsd": mean_jsd,
+        "max_jsd": max_jsd,
+        "mean_tv": mean_tv,
+        "high_disagreement_indices": high,
     }
 
 
@@ -1142,22 +1166,30 @@ def strategy_disagreement_atlas(
         raise ValueError("atlas dates must have one entry per probability session")
     names = stats["models"]
     entries: list[dict[str, Any]] = []
+    unavailable = set(stats["unavailable_indices"])
     for i in range(stats["sessions"]):
-        picks = {}
+        picks: dict[str, str | None] = {}
         for name in names:
-            arr = aligned[name]
-            picks[name] = FUNDS[int(np.argmax(arr[i]))]
+            row = aligned[name][i]
+            if np.all(np.isfinite(row) & (row >= 0)) and np.sum(row) > 0:
+                picks[name] = FUNDS[int(np.argmax(row))]
+            else:
+                picks[name] = None
+        available = i not in unavailable
         entries.append(
             {
                 "date": str(idx[i].date()) if i < len(idx) else str(i),
                 "picks": picks,
                 "jsd": stats["jsd_per_session"][i],
-                "split": len(set(picks.values())) > 1,
+                "split": (len(set(picks.values())) > 1) if available else None,
+                "available": available,
             }
         )
     return {
         "models": names,
         "unanimous_rate": stats["unanimous_rate"],
+        "evaluated_sessions": stats["evaluated_sessions"],
+        "unavailable_sessions": len(unavailable),
         "split_sessions": sum(1 for e in entries if e["split"]),
         "atlas": entries,
     }
