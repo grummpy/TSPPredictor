@@ -232,6 +232,14 @@ def _specs() -> list[FeatureSpec]:
         "1 when the lagged GPR z-score is above 2.",
         "0/1",
     )
+    add(
+        "gpr_decay",
+        "Caldara and Iacoviello GPR daily (CC BY)",
+        "1 day",
+        "Exponential decay of the lagged GPR z-score with a 10-session half-life, so a one-day spike fades instead of vanishing.",
+        "z-score",
+        model=False,
+    )
     add("days_since_war", "events.csv", "first_reaction_tsp_date", "TSP sessions since the latest war event, capped at 252. Blank before any event.", "sessions", model=False)
     add(
         "days_since_crisis",

@@ -26,6 +26,7 @@
     </nav>
     <main>
       <p class="advice">{{ not_advice }}</p>
+      <p class="muted" id="reproducibility-pin">Seed {{ meta.reproducibility.seed if meta.reproducibility is defined else 0 }}; package {{ meta.reproducibility.package_version if meta.reproducibility is defined else '' }}; lockfile {{ meta.reproducibility.lockfile_sha256[:12] if meta.reproducibility is defined and meta.reproducibility.lockfile_sha256 else 'n/a' }}.</p>
       <p id="provenance-badge" class="badge muted" aria-live="polite">Build provenance: checking.</p>
 
       <section id="today" class="page active">

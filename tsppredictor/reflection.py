@@ -57,6 +57,13 @@ MIN_WINDOWS = 40
 WINDOW = 21
 
 
+def tag_decision_bias(entry: dict) -> dict:
+    """Journal/reflection helper: tag panic G-Fund moves and other emotional overrides."""
+    from tsppredictor.dec26_pack import tag_journal_bias
+
+    return tag_journal_bias(entry)
+
+
 def _url(link: str, source: str) -> str | None:
     if not isinstance(link, str) or len(link) > 400 or any(char.isspace() or ord(char) < 32 for char in link):
         return None

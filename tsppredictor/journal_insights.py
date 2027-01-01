@@ -47,6 +47,13 @@ def entry_outcome(entry: Mapping, days: int, prices: pd.DataFrame) -> dict:
             "to": str(index[end].date()), "return": ret, "g_return": g_ret, "beat_g": ret > g_ret}
 
 
+def tag_reflection_bias(entry: Mapping) -> dict:
+    """Tag emotional overrides (panic G-Fund moves, FOMO, news overrides) from the reason text."""
+    from tsppredictor.dec26_pack import tag_journal_bias
+
+    return tag_journal_bias(entry)
+
+
 def with_outcomes(entries: Iterable[Mapping], prices: pd.DataFrame,
                   horizons: tuple[int, ...] = OUTCOME_HORIZONS) -> list[dict]:
     """Journal Outcome Column: each entry plus its 21- and 63-session outcome."""

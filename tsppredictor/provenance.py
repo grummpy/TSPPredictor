@@ -14,6 +14,30 @@ VOLATILE_KEYS = {"elapsed_seconds"}
 UNHASHED = {f"data/{MANIFEST_NAME}", f"data/{PROVENANCE_NAME}", "data/alert.json"}
 
 
+def verify_snapshot_manifest(snapshot: Path | None = None) -> dict:
+    """CLI/startup check: every present MANIFEST.csv file must match its SHA-256 digest."""
+    from tsppredictor.data.snapshot import verify_manifest
+    from tsppredictor.paths import snapshot_dir
+
+    root = Path(snapshot) if snapshot is not None else snapshot_dir()
+    report = verify_manifest(root)
+    if (root / "MANIFEST.csv").exists():
+        report["manifest_sha256"] = sha256_file(root / "MANIFEST.csv")
+    else:
+        report["manifest_sha256"] = None
+    return report
+
+
+def require_snapshot_manifest(snapshot: Path | None = None) -> dict:
+    report = verify_snapshot_manifest(snapshot)
+    if not report.get("ok"):
+        raise ValueError(
+            "Snapshot MANIFEST.csv hash check failed: "
+            f"mismatched={report.get('mismatched')}, required_missing={report.get('required_missing')}"
+        )
+    return report
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:

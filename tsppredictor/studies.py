@@ -389,6 +389,13 @@ def g_versus_f(prices: pd.DataFrame, monthly: pd.DataFrame) -> dict:
     }
 
 
+def regime_confidence_bands(returns: pd.Series, labels: pd.Series, min_n: int = 30, n_boot: int = 400, seed: int = 0) -> list[dict]:
+    """Bootstrap mean-return bands; regimes with fewer than ``min_n`` sessions are flagged small."""
+    from tsppredictor.dec26_pack import regime_confidence_bands as _bands
+
+    return _bands(returns, labels, min_n=min_n, n_boot=n_boot, seed=seed)
+
+
 def fan_chart(fund_returns: np.ndarray, dates: pd.DatetimeIndex, n_boot: int = 300, seed: int = 0) -> dict:
     """Block-bootstrap terminal wealth at 1, 3, and 5 years. Resampled history, not a forecast."""
     rets = np.asarray(fund_returns, dtype=float)
