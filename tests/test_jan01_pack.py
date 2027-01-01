@@ -829,3 +829,33 @@ def test_codex_transfer_layers_preserve_quota_exemptions() -> None:
         ],
     )
     assert [e["consumes_ift_quota"] for e in manual["layers"]["existing_balance_ift"]] == [True, False, False]
+
+
+def test_codex_disagreement_aligns_labeled_probability_frames() -> None:
+    dates = pd.bdate_range("2027-01-04", periods=2)
+    funds = ["G", "F", "C", "S", "I"]
+    values = np.array([[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0]])
+    a = pd.DataFrame(values, index=dates, columns=funds)
+    b = a.loc[dates[::-1], funds[::-1]]
+    labeled = j.measure_model_disagreement({"a": b, "b": a})
+    assert labeled["unanimous_rate"] == 1.0
+    # An unlabeled array is positional relative to the first labeled frame.
+    res = j.measure_model_disagreement({"a": a, "b": b, "c": values})
+    assert res["unanimous_rate"] == 1.0
+    assert res["mean_tv"] == pytest.approx(0.0)
+    assert res["mean_jsd"] == pytest.approx(0.0)
+
+    atlas = j.strategy_disagreement_atlas(dates, {"a": b, "b": a})
+    assert atlas["split_sessions"] == 0
+    assert [entry["picks"] for entry in atlas["atlas"]] == [
+        {"a": "G", "b": "G"},
+        {"a": "C", "b": "C"},
+    ]
+
+    wrong_dates = b.copy()
+    wrong_dates.index = pd.bdate_range("2027-02-01", periods=2)
+    with pytest.raises(ValueError, match="same sessions"):
+        j.measure_model_disagreement({"a": a, "b": wrong_dates})
+    wrong_funds = b.rename(columns={"I": "X"})
+    with pytest.raises(ValueError, match="same fund columns"):
+        j.measure_model_disagreement({"a": a, "b": wrong_funds})

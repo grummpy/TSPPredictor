@@ -150,6 +150,51 @@ def estimate_inflation_adjusted_balance(
     return merged.set_index("date")
 
 
+def _align_probability_inputs(
+    probabilities: Mapping[str, np.ndarray | pd.DataFrame],
+    dates: pd.DatetimeIndex | None = None,
+) -> dict[str, np.ndarray]:
+    """Align labeled probability frames by fund and session; arrays remain positional."""
+    names = sorted(probabilities.keys())
+    frames = [probabilities[n] for n in names if isinstance(probabilities[n], pd.DataFrame)]
+    columns = None
+    index = None
+    if frames:
+        ref = frames[0]
+        columns = ref.columns
+        index = ref.index
+    if columns is not None and columns.is_unique:
+        fund_set = set(FUNDS)
+        if len(columns) == len(FUNDS) and set(columns) == fund_set:
+            columns = pd.Index(FUNDS)
+    for name in names:
+        value = probabilities[name]
+        if not isinstance(value, pd.DataFrame):
+            continue
+        if not value.columns.is_unique or not value.index.is_unique:
+            raise ValueError(f"{name} probability DataFrame must have unique funds and sessions")
+        if len(value.columns) != len(columns) or set(value.columns) != set(columns):
+            raise ValueError("all model probability DataFrames must have the same fund columns")
+        if len(value.index) != len(index) or set(value.index) != set(index):
+            raise ValueError("all model probability DataFrames must have the same sessions")
+
+    if dates is not None and index is not None and len(dates) == len(index) and dates.is_unique:
+        if set(index) == set(dates):
+            index = dates
+
+    aligned: dict[str, np.ndarray] = {}
+    for name in names:
+        value = probabilities[name]
+        if isinstance(value, pd.DataFrame):
+            arr = np.asarray(value.loc[index, columns], dtype=float)
+        else:
+            arr = np.asarray(value, dtype=float)
+            if arr.ndim == 1:
+                arr = arr[None, :]
+        aligned[name] = arr
+    return aligned
+
+
 def measure_model_disagreement(
     probabilities: Mapping[str, np.ndarray | pd.DataFrame],
 ) -> dict[str, Any]:
@@ -158,10 +203,9 @@ def measure_model_disagreement(
     if len(names) < 2:
         raise ValueError("probabilities must contain at least 2 model components")
     mats: list[np.ndarray] = []
+    aligned = _align_probability_inputs(probabilities)
     for name in names:
-        arr = np.asarray(probabilities[name], dtype=float)
-        if arr.ndim == 1:
-            arr = arr[None, :]
+        arr = aligned[name]
         arr = np.clip(arr, 1e-12, 1.0)
         arr = arr / arr.sum(axis=1, keepdims=True)
         mats.append(arr)
@@ -1085,16 +1129,15 @@ def strategy_disagreement_atlas(
     probabilities: Mapping[str, np.ndarray],
 ) -> dict[str, Any]:
     """Add-on #2: Map historical periods by which fund each model preferred."""
-    stats = measure_model_disagreement(probabilities)
-    names = stats["models"]
     idx = pd.DatetimeIndex(dates)
+    aligned = _align_probability_inputs(probabilities, dates=idx)
+    stats = measure_model_disagreement(aligned)
+    names = stats["models"]
     entries: list[dict[str, Any]] = []
     for i in range(stats["sessions"]):
         picks = {}
         for name in names:
-            arr = np.asarray(probabilities[name], dtype=float)
-            if arr.ndim == 1:
-                arr = arr[None, :]
+            arr = aligned[name]
             picks[name] = FUNDS[int(np.argmax(arr[i]))]
         entries.append(
             {
