@@ -745,3 +745,32 @@ def _vintage_diff_page(snap) -> str:
         )
     first = cached.rename(columns={"value": "value"})[["month", "value"]].dropna()
     return vintage_diff_viewer(revised, first)
+
+
+@app.command("jan01-addons")
+def jan01_addons(
+    out: Path = typer.Option(Path("jan01-addons"), "--out", help="Local folder for Jan 1 add-on outputs."),
+    as_of: str = typer.Option("2027-01-01", "--as-of", help="Reference date for reconciliation and validation."),
+) -> None:
+    """Write the Jan 1 add-on pages and HUD reconciliation packet offline (nothing sent)."""
+    from tsppredictor import jan01_pack as j
+    from tsppredictor.data.snapshot import load_snapshot
+
+    snap = load_snapshot()
+    raw_prices = snap.daily[["G", "F", "C", "S", "I"]]
+    prices = raw_prices.dropna()
+    out.mkdir(parents=True, exist_ok=True)
+    # Validate the raw rows so missing or non-finite prices are reported instead of dropped.
+    validation = j.validate_share_price_monotonic_dates(raw_prices, as_of=as_of)
+    corr_map = j.fund_correlation_weather_map(prices, window=min(63, max(10, len(prices) - 2)))
+    museum = j.retired_lifecycle_fund_museum()
+    packet = j.export_hud_reconciliation_packet(
+        f"cli-{as_of}",
+        model_summary={"rows": validation["rows"], "valid": validation["valid"]},
+        gate_result=validation.get("freshness_gate"),
+        as_of=as_of,
+    )
+    (out / "correlation-weather-map.html").write_text(corr_map["html"], encoding="utf-8")
+    (out / "retired-l-fund-museum.html").write_text(museum["html"], encoding="utf-8")
+    (out / "hud-reconciliation-packet.json").write_text(json.dumps(packet, indent=2), encoding="utf-8")
+    typer.echo(f"Wrote {len(list(out.iterdir()))} Jan 1 add-on files to {out} (read-only, nothing sent).")
