@@ -1,0 +1,448 @@
+"""Tests for the Jan 1, 2027 TSP Predictor Idea Pack (40 items) and ml-quality-workbench integration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from tsppredictor import jan01_pack as j
+from tsppredictor.connectors import jan01 as conn
+from tsppredictor.ml_quality_bridge import mlqual_available, run_tsp_pretrain_gate
+
+
+@pytest.fixture
+def sample_prices() -> pd.DataFrame:
+    rng = np.random.default_rng(42)
+    dates = pd.bdate_range("2020-01-02", periods=600)
+    data = {}
+    drifts = {"G": 0.00012, "F": 0.00015, "C": 0.00045, "S": 0.00050, "I": 0.00035}
+    vols = {"G": 0.0001, "F": 0.0035, "C": 0.0110, "S": 0.0135, "I": 0.0105}
+    for fund in ("G", "F", "C", "S", "I"):
+        rets = rng.normal(drifts[fund], vols[fund], size=len(dates))
+        data[fund] = 10.0 * np.cumprod(1.0 + rets)
+    return pd.DataFrame(data, index=dates)
+
+
+@pytest.fixture
+def sample_cpi(sample_prices: pd.DataFrame) -> pd.DataFrame:
+    months = pd.date_range("2019-12-15", "2023-06-15", freq="MS") + pd.Timedelta(days=12)
+    vals = 250.0 * (1.0 + 0.0025) ** np.arange(len(months))
+    return pd.DataFrame({"available_date": months, "cpi": vals})
+
+
+@pytest.fixture
+def sample_ml_split() -> tuple[pd.DataFrame, pd.DataFrame]:
+    rng = np.random.default_rng(7)
+    n_tr, n_te = 80, 40
+    tr_dates = pd.bdate_range("2026-01-02", periods=n_tr)
+    te_dates = pd.bdate_range("2026-06-01", periods=n_te)
+    tr = pd.DataFrame(
+        {
+            "decision_date": [str(d.date()) for d in tr_dates],
+            "feature_date": [str((d - pd.Timedelta(days=1)).date()) for d in tr_dates],
+            "c_mom_21": rng.normal(0.01, 0.03, size=n_tr),
+            "c_rv20": rng.uniform(0.08, 0.25, size=n_tr),
+            "label": rng.integers(0, 2, size=n_tr),
+        }
+    )
+    p_te = np.full(n_te, 0.5, dtype=float)
+    y_te = np.array([i % 2 for i in range(n_te)], dtype=int)
+    te = pd.DataFrame(
+        {
+            "decision_date": [str(d.date()) for d in te_dates],
+            "feature_date": [str((d - pd.Timedelta(days=1)).date()) for d in te_dates],
+            "c_mom_21": rng.normal(0.01, 0.03, size=n_te),
+            "c_rv20": rng.uniform(0.08, 0.25, size=n_te),
+            "label": y_te,
+            "prob": p_te,
+        }
+    )
+    return tr, te
+
+
+# --- Parent-Child ml-quality-workbench integration ---
+
+
+def test_ml_quality_workbench_bridge_passes_clean_split(sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    tr, te = sample_ml_split
+    res = run_tsp_pretrain_gate(
+        tr,
+        te,
+        model_name="tsp-jan01-test",
+        feature_cols=["c_mom_21", "c_rv20"],
+        reference_date="2026-07-28",
+        last_obs_date="2026-07-27",
+    )
+    assert res["tool"] == "MLQualityWorkbench"
+    assert res["verdict"] in ("PASS", "WARN")
+    assert "model_card_md" in res
+    if mlqual_available():
+        assert res["backend"] == "ml-quality-workbench"
+
+
+def test_ml_quality_workbench_bridge_blocks_future_join(sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    tr, te = sample_ml_split
+    bad_te = te.copy()
+    bad_te.loc[0, "feature_date"] = "2026-12-31"
+    res = run_tsp_pretrain_gate(tr, bad_te, feature_cols=["c_mom_21", "c_rv20"])
+    assert res["verdict"] == "BLOCK"
+    asof = [c for c in res["checks"] if c["module"] == "asofjoinguard"][0]
+    assert asof["status"] == "FAIL"
+
+
+# --- 10 TSP Functions ---
+
+
+def test_fn1_compute_weight_drift(sample_prices: pd.DataFrame) -> None:
+    drifted = j.compute_weight_drift({"G": 0.5, "C": 0.5}, sample_prices.iloc[:50])
+    assert list(drifted.columns) == ["G", "F", "C", "S", "I"]
+    assert np.allclose(drifted.sum(axis=1), 1.0)
+    assert not np.allclose(drifted["C"].iloc[-1], 0.5)
+
+
+def test_fn2_compare_starting_year_cohorts(sample_prices: pd.DataFrame) -> None:
+    res = j.compare_starting_year_cohorts(lambda df: np.tile([0.2, 0.0, 0.8, 0.0, 0.0], (len(df), 1)), sample_prices)
+    assert res["count"] >= 2
+    assert res["best_cohort"]["cagr"] >= res["worst_cohort"]["cagr"]
+
+
+def test_fn3_estimate_inflation_adjusted_balance_no_lookahead(
+    sample_prices: pd.DataFrame, sample_cpi: pd.DataFrame
+) -> None:
+    adj = j.estimate_inflation_adjusted_balance(sample_prices["C"].iloc[:120], sample_cpi)
+    assert "real_balance" in adj.columns
+    assert adj["real_balance"].iloc[-1] < adj["nominal"].iloc[-1]
+    # Mutating future CPI after series end must not change earlier real balances
+    future_cpi = sample_cpi.copy()
+    future_cpi.loc[future_cpi["available_date"] > sample_prices.index[119], "cpi"] *= 10.0
+    adj2 = j.estimate_inflation_adjusted_balance(sample_prices["C"].iloc[:120], future_cpi)
+    assert np.allclose(adj["real_balance"], adj2["real_balance"])
+
+
+def test_fn4_measure_model_disagreement() -> None:
+    agree = {
+        "logreg": np.array([[0.1, 0.1, 0.6, 0.1, 0.1], [0.7, 0.1, 0.1, 0.05, 0.05]]),
+        "gbm": np.array([[0.1, 0.1, 0.6, 0.1, 0.1], [0.1, 0.1, 0.6, 0.1, 0.1]]),
+        "rules": np.array([[0.1, 0.1, 0.6, 0.1, 0.1], [0.1, 0.1, 0.6, 0.1, 0.1]]),
+    }
+    res = j.measure_model_disagreement(agree)
+    assert res["unanimous_rate"] == pytest.approx(0.5)
+    assert res["high_disagreement_indices"] == [1]
+    assert res["jsd_per_session"][1] > res["jsd_per_session"][0]
+
+
+def test_fn5_compute_return_seasonality_null(sample_prices: pd.DataFrame) -> None:
+    res = j.compute_return_seasonality_null(sample_prices, permutations=80, fund="C", seed=1)
+    assert len(res["months"]) == 12
+    for m in res["months"]:
+        assert 0.0 < m["two_sided_p"] <= 1.0
+        assert m["null_p05"] <= m["null_p95"]
+
+
+def test_fn6_identify_drawdown_underwater_periods() -> None:
+    dates = pd.bdate_range("2025-01-02", periods=9)
+    eq = pd.Series([1.0, 1.1, 1.0, 0.9, 1.15, 1.10, 1.05, 1.08, 1.09], index=dates)
+    eps = j.identify_drawdown_underwater_periods(eq)
+    assert len(eps) == 2
+    assert eps[0]["recovery"] == str(dates[4].date())
+    assert eps[0]["depth"] == pytest.approx(0.9 / 1.1 - 1.0)
+    assert eps[1]["recovery"] is None
+
+
+def test_fn7_validate_share_price_monotonic_dates(sample_prices: pd.DataFrame) -> None:
+    ok = j.validate_share_price_monotonic_dates(
+        sample_prices.iloc[:60], as_of=str(sample_prices.index[59].date())
+    )
+    assert ok["valid"] is True
+    bad = sample_prices.iloc[:20].copy()
+    bad.iloc[5, 0] = -1.0
+    bad = pd.concat([bad, bad.iloc[[0]]])
+    res_bad = j.validate_share_price_monotonic_dates(bad)
+    assert res_bad["valid"] is False
+    assert len(res_bad["duplicates"]) == 1
+    assert res_bad["nonpositive"]["G"] == 1
+
+
+def test_fn8_attribute_return_by_holding(sample_prices: pd.DataFrame) -> None:
+    sub = sample_prices.iloc[:80]
+    hist = [
+        {"posting_date": str(sub.index[0].date()), "weights": {"G": 0.4, "C": 0.6}},
+        {"posting_date": str(sub.index[40].date()), "weights": {"F": 0.5, "S": 0.5}},
+    ]
+    res = j.attribute_return_by_holding(hist, sub)
+    assert sum(res["by_fund"].values()) == pytest.approx(res["total_return"], abs=1e-9)
+    assert len(res["intervals"]) == 2
+
+
+def test_fn9_bootstrap_paired_strategy_difference(sample_prices: pd.DataFrame) -> None:
+    rc = sample_prices["C"].pct_change().dropna().to_numpy()
+    rg = sample_prices["G"].pct_change().dropna().to_numpy()
+    res = j.bootstrap_paired_strategy_difference(rc, rg, block_size=21, n_boot=200, seed=3)
+    assert res["ci95"][0] <= res["ci90"][0] <= res["ci90"][1] <= res["ci95"][1]
+    assert 0.0 <= res["prob_a_gt_b"] <= 1.0
+
+
+def test_fn10_export_hud_reconciliation_packet() -> None:
+    pkt = j.export_hud_reconciliation_packet("run-jan01", model_summary={"cagr": 0.09})
+    assert pkt["read_only"] is True
+    assert pkt["schema_version"] == "tsp-hud-reconcile-v1"
+    assert len(pkt["packet_sha256_16"]) == 16
+
+
+# --- 10 TSP Improvements ---
+
+
+def test_imp1_drift_path_allocation_ribbon(sample_prices: pd.DataFrame) -> None:
+    sub = sample_prices.iloc[:60]
+    targets = np.full((len(sub), 5), np.nan)
+    targets[0] = [0.5, 0.0, 0.5, 0.0, 0.0]
+    targets[30] = [0.2, 0.0, 0.8, 0.0, 0.0]
+    res = j.drift_path_allocation_ribbon(sub, targets)
+    assert res["rebalances_silently"] is False
+    assert "Drift Path Allocation Ribbon" in res["html"]
+
+
+def test_imp2_embargo_boundary_explorer(sample_prices: pd.DataFrame, sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    tr, te = sample_ml_split
+    combined = pd.concat([tr, te], ignore_index=True)
+    res = j.embargo_boundary_explorer(sample_prices.index[:120], [80], h=10, lag=1, fold_frame=combined)
+    assert len(res["folds"]) == 1
+    assert res["folds"][0]["zero_label_overlap"] is True
+    assert res["folds"][0]["pretrain_gate"] is not None
+
+
+def test_imp3_noon_cutoff_two_account_view() -> None:
+    res = j.noon_cutoff_two_account_view(
+        "2026-07-06", "S", civilian_prior_used=2, uniformed_prior_used=0
+    )
+    assert res["accounts"]["civilian"]["before_noon_et"]["accepted"] is False
+    assert res["accounts"]["uniformed"]["before_noon_et"]["accepted"] is True
+    assert (
+        res["accounts"]["uniformed"]["before_noon_et"]["posting_date"]
+        < res["accounts"]["uniformed"]["after_noon_et"]["posting_date"]
+    )
+
+
+def test_imp4_inception_aware_fund_comparison(sample_prices: pd.DataFrame) -> None:
+    df = sample_prices.iloc[:100].copy()
+    df["L 2050"] = df["C"] * 0.8 + df["G"] * 0.2
+    df.loc[df.index[:30], "L 2050"] = np.nan
+    res = j.inception_aware_fund_comparison(df)
+    assert len(res["shaded_pre_inception"]) == 1
+    assert res["common_start"] == str(df.index[30].date())
+    assert res["overlap_sessions"] == 70
+
+
+def test_imp5_verdict_distance_indicators() -> None:
+    inc = j.verdict_distance_indicators(0.02, [-0.01, 0.05], 0.80)
+    assert inc["verdict"] == "Inconclusive"
+    assert inc["dsr_gap"] == pytest.approx(0.15)
+    assert inc["ci90_low_gap"] > 0
+    beat = j.verdict_distance_indicators(0.04, [0.01, 0.07], 0.97)
+    assert beat["verdict"] == "Beat"
+    assert beat["limiting_factor"] is None
+
+
+def test_imp6_license_aware_feature_picker(sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    tr, te = sample_ml_split
+    res = j.license_aware_feature_picker(["c_mom_21", "c_rv20", "VIXCLS", "fred_dgs10"], train_df=tr, test_df=te)
+    assert res["allowed_training_features"] == ["c_mom_21", "c_rv20"]
+    assert len(res["blocked_tier_b"]) == 2
+    assert res["pretrain_gate"] is not None
+
+
+def test_imp7_missing_vix_fallback_banner(sample_prices: pd.DataFrame) -> None:
+    res = j.missing_vix_fallback_banner(sample_prices.iloc[:60], vix=None)
+    assert res["fallback_active"] is True
+    assert res["fallback_series"] == "c_rv20"
+    assert "vix-fallback-banner" in res["banner_html"]
+
+
+def test_imp8_shutdown_delayed_macro_timeline() -> None:
+    entries = {
+        "2025-08": ("2025-09-11", "https://bls.gov/cpi"),
+        "2025-10": ("2025-12-02", "https://bls.gov/cpi"),
+    }
+    res = j.shutdown_delayed_macro_timeline("bls_cpi", entries=entries)
+    assert res["total_releases"] == 2
+    assert res["delayed_count"] == 1
+
+
+def test_imp9_unified_research_lab_workspace(sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
+    tr, te = sample_ml_split
+    res = j.unified_research_lab_workspace(
+        "jan01-study",
+        signals=[{"date": "2027-01-01", "fund": "C"}],
+        studies=[{"name": "baseline", "cagr": 0.08}],
+        paper_trades=[{"date": "2027-01-01", "action": "hold"}],
+        train_df=tr,
+        test_df=te,
+    )
+    assert res["experiment_id"].startswith("exp-")
+    assert res["pretrain_gate"] is not None
+    assert res["experiment_id"] in res["html"]
+
+
+def test_imp10_contribution_vs_transfer_layers() -> None:
+    res = j.contribution_vs_transfer_layers(
+        [{"date": "2026-01-05", "weights": {"C": 0.8, "S": 0.2}}],
+        [{"date": "2026-01-10", "weights": {"G": 1.0}}],
+    )
+    assert res["layers"]["new_contributions"][0]["consumes_ift_quota"] is False
+    assert res["layers"]["existing_balance_ift"][0]["consumes_ift_quota"] is True
+
+
+# --- 10 TSP Add-ons ---
+
+
+def test_addons_1_through_10(sample_prices: pd.DataFrame, sample_cpi: pd.DataFrame) -> None:
+    sub = sample_prices.iloc[:120]
+    wmap = j.fund_correlation_weather_map(sub, window=30)
+    assert "C" in wmap["latest_matrix"] and "Fund Correlation Weather Map" in wmap["html"]
+
+    atlas = j.strategy_disagreement_atlas(
+        sub.index[:3],
+        {
+            "logreg": np.array([[0.7, 0.1, 0.1, 0.05, 0.05]] * 3),
+            "gbm": np.array([[0.1, 0.1, 0.7, 0.05, 0.05]] * 3),
+        },
+    )
+    assert atlas["split_sessions"] == 3
+
+    museum = j.retired_lifecycle_fund_museum()
+    assert museum["count"] == 3 and "L 2020" in museum["html"]
+
+    targets = np.full((len(sub), 5), np.nan)
+    targets[0] = [0.0, 0.0, 1.0, 0.0, 0.0]
+    targets[40] = [1.0, 0.0, 0.0, 0.0, 0.0]
+    lab = j.transfer_timing_laboratory(sub, targets)
+    assert "cagr_delta_before_minus_after" in lab
+
+    dec = j.inflation_decade_explorer(sample_prices, sample_cpi)
+    assert "2020s" in dec["decades"]
+
+    classroom = j.macro_release_classroom(
+        [
+            {"series": "bls_cpi", "reference_month": "2026-01", "publication_date": "2026-02-12"},
+            {"series": "bls_cpi", "reference_month": "2026-02", "publication_date": "2026-03-11"},
+        ],
+        pause_date="2026-02-20",
+    )
+    assert len(classroom["known_at_pause"]) == 1
+    assert len(classroom["unreleased_at_pause"]) == 1
+
+    cap = j.backtest_reproducibility_capsule(
+        study_name="jan01-cap",
+        snapshot_bytes=b"sample-snapshot",
+        config={"h": 21, "lag": 1},
+        seeds={"bootstrap": 0},
+        dependencies={"numpy": "2.1.3"},
+    )
+    assert j.verify_reproducibility_capsule(cap, b"sample-snapshot")["valid"] is True
+    assert j.verify_reproducibility_capsule(cap, b"tampered")["valid"] is False
+
+    stress = j.portfolio_stress_storyboard(
+        {"G": 0.2, "F": 0.2, "C": 0.6},
+        [{"name": "Stagflation", "equity_shock": -0.25, "bond_shock": -0.10, "inflation_shock": 0.07}],
+    )
+    assert stress["scenarios"][0]["real_return"] < stress["scenarios"][0]["nominal_return"]
+
+    arcade = j.behavioral_coin_flip_arcade(sub, window=40, seed=5)
+    assert len(arcade["aliases_hidden"]) == 5
+
+    panel = j.household_tsp_comparison_panel(
+        request_day="2026-07-06",
+        target="C",
+        hud_account_snapshot={"sample_balance": 100000},
+    )
+    assert panel["read_only"] is True and panel["mutated_sources"] is False
+
+
+# --- 10 TSP Connectors (off-by-default + env-only keys + working offline adapters) ---
+
+
+def test_connectors_off_by_default_and_reject_param_keys() -> None:
+    assert len(conn.SPECS) == 10
+    for cid in conn.SPECS:
+        off = conn.call(cid)
+        assert off["ran"] is False
+        with pytest.raises(ValueError, match="environment"):
+            conn.call(cid, enabled=True, params={"api_key": "secret"})
+
+
+def test_all_ten_connectors_run_offline(sample_prices: pd.DataFrame, tmp_path: Path) -> None:
+    rets = sample_prices.iloc[:150].pct_change().dropna()
+    assert conn.call("pymc_bayesian", enabled=True, params={"returns": rets, "draws": 100})["ran"] is True
+
+    rf = conn.call("riskfolio_lab", enabled=True, params={"returns": rets, "max_vol": 0.15})
+    assert sum(rf["data"]["weights"].values()) == pytest.approx(1.0, abs=1e-4)
+
+    w = np.tile([0.2, 0.2, 0.2, 0.2, 0.2], (100, 1))
+    vbt = conn.call("vectorbt_compare", enabled=True, params={"prices": sample_prices.iloc[:100], "weights": w})
+    assert vbt["data"]["sessions"] == 100
+
+    rng = np.random.default_rng(11)
+    X = pd.DataFrame({"f1": rng.normal(size=120), "f2": rng.normal(size=120)})
+    y = pd.Series(rng.integers(0, 2, size=120))
+    cb = conn.call("catboost_challenger", enabled=True, params={"features": X, "labels": y, "test_start": 80, "h": 10, "lag": 1})
+    assert cb["data"]["purged_and_embargoed_rows"] == 22
+
+    s = pd.Series([1.0, 1.1, 1.2, 1.3, 9.9])
+    avail = pd.Series(["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01", "2026-06-01"])
+    sk = conn.call("sktime_forecast", enabled=True, params={"series": s, "available_dates": avail, "as_of": "2026-04-15", "horizon": 3})
+    assert sk["data"]["observations_used"] == 4
+
+    eps = j.identify_drawdown_underwater_periods(sample_prices["C"].iloc[:150])
+    ll = conn.call("lifelines_drawdown", enabled=True, params={"episodes": eps})
+    assert ll["data"]["n_episodes"] == len(eps)
+
+    fdic_csv = "as_of,product,national_rate\n2026-12-15,Savings,0.42%\n2026-12-15,12-Month CD,1.80%\n"
+    fdic = conn.call("fdic_deposit_rates", enabled=True, params={"raw_csv": fdic_csv, "g_fund_annual_yield": 0.042})
+    assert len(fdic["data"]["rows"]) == 2
+    assert fdic["data"]["rows"][0]["g_fund_spread"] > 0
+
+    np_reg = conn.call("numpyro_regime", enabled=True, params={"returns": rets["C"].to_numpy()})
+    assert np_reg["data"]["states"][0]["vol"] <= np_reg["data"]["states"][1]["vol"]
+
+    figi = conn.call(
+        "openfigi_mapper",
+        enabled=True,
+        params={
+            "identifiers": ["SPY"],
+            "response_payload": [{"data": [{"figi": "BBG000BDTBL9", "name": "SPDR S&P 500 ETF", "ticker": "SPY", "exchCode": "US"}]}],
+            "lookup_date": "2027-01-01",
+        },
+    )
+    assert figi["data"]["mappings"][0]["lookup_date"] == "2027-01-01"
+
+    db_file = tmp_path / "exp.db"
+    conn.call(
+        "clickhouse_store",
+        enabled=True,
+        params={
+            "db_path": str(db_file),
+            "action": "insert",
+            "records": [
+                {"experiment_id": "e1", "strategy": "mom", "cagr": 0.09, "sharpe": 1.1, "max_drawdown": -0.12},
+                {"experiment_id": "e2", "strategy": "mom", "cagr": 0.06, "sharpe": 0.8, "max_drawdown": -0.15},
+            ],
+        },
+    )
+    q = conn.call("clickhouse_store", enabled=True, params={"db_path": str(db_file), "action": "query", "strategy": "mom", "min_cagr": 0.07})
+    assert len(q["data"]) == 1 and q["data"][0]["experiment_id"] == "e1"
+
+
+def test_cli_jan01_addons_smoke(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from tsppredictor.cli import app
+
+    out_dir = tmp_path / "jan01-out"
+    res = CliRunner().invoke(app, ["jan01-addons", "--out", str(out_dir), "--as-of", "2027-01-01"])
+    assert res.exit_code == 0, res.output
+    assert (out_dir / "correlation-weather-map.html").exists()
+    assert (out_dir / "retired-l-fund-museum.html").exists()
+    assert (out_dir / "hud-reconciliation-packet.json").exists()
