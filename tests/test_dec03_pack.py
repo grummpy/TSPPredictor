@@ -78,7 +78,7 @@ def test_missed_best_days_toy_fixture():
     w[:, 2] = 1
     w[0, :] = [1, 0, 0, 0, 0]  # in G on the best day
     res = missed_best_days(rets, w, ks=(1, 3))
-    assert res["rows"] == [{"k": 1, "missed": 1, "sum_of_missed_simple_returns": 0.05}, {"k": 3, "missed": 1, "sum_of_missed_simple_returns": 0.05}]
+    assert res["rows"] == [{"k": 1, "missed": 1, "sum_of_missed_simple_returns": 0.05, "weighted_missed_return": 0.05, "partial_g_sessions": 0}, {"k": 3, "missed": 1, "sum_of_missed_simple_returns": 0.05, "weighted_missed_return": 0.05, "partial_g_sessions": 0}]
 
 
 def test_event_sample_sizes_real_events(snap, prices):
