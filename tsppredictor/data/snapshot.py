@@ -26,6 +26,25 @@ L_MAP = {
     "L 2075": "L2075",
 }
 
+H15_SENTINEL_LIMIT = -9000.0  # the Federal Reserve file writes -9999.0 on days with no rate (holidays)
+H15_RATE_COLUMNS = ("effr", "ust_3m", "ust_2y", "ust_10y")
+
+
+def clean_h15(h15: pd.DataFrame) -> pd.DataFrame:
+    """Turn the H.15 file's no-rate marker (-9999.0 on holidays, with a 0.0 spread beside it) into NaN.
+
+    The spreads are kept only where both of their rates exist, so a holiday can no longer look like a flat curve. Later
+    code carries the last published value forward, which is what 'as of' means. Safe to call twice."""
+    out = h15.copy()
+    for col in H15_RATE_COLUMNS:
+        if col in out:
+            out[col] = pd.to_numeric(out[col], errors="coerce").where(lambda s: s > H15_SENTINEL_LIMIT)
+    for spread, (a, b) in {"spread_10y_2y": ("ust_10y", "ust_2y"), "spread_10y_3m": ("ust_10y", "ust_3m")}.items():
+        if spread in out and a in out and b in out:
+            out[spread] = pd.to_numeric(out[spread], errors="coerce").where(out[a].notna() & out[b].notna())
+    return out
+
+
 # These are the files the offline application actually opens.  The manifest
 # also records Tier B/C reference material, which may deliberately be absent
 # from a small, distributable snapshot.
@@ -148,6 +167,7 @@ def load_snapshot(root: Path | None = None) -> Snapshot:
     events = _read_csv(root / "events.csv")
     h15 = _read_csv(root / "macro/primary/fed_h15_treasury_cmt_and_effr_daily.csv")
     h15["date"] = pd.to_datetime(h15["date"])
+    h15 = clean_h15(h15)
     bls = _read_csv(root / "macro/primary/bls_cpi_unemployment_monthly.csv")
     gpr_d = _read_csv(root / "macro/gpr_daily_caldara_iacoviello.csv")
     gpr_d["date"] = pd.to_datetime(gpr_d["date"])
@@ -272,6 +292,40 @@ def check_integrity(snap: Snapshot, as_of_today: pd.Timestamp | None = None) -> 
 
     report.ok = not report.errors
     return report
+
+
+def detect_snapshot_price_anomalies(daily: pd.DataFrame | None = None, jump: float = 0.08) -> dict:
+    """Flag >8% single-day share-price jumps or missing trading dates before ``tsp build``."""
+    if daily is None:
+        daily = load_snapshot().daily
+    funds = [c for c in ("G", "F", "C", "S", "I") if c in daily.columns]
+    jumps = []
+    for fund in funds:
+        rets = daily[fund].pct_change()
+        hits = rets[rets.abs() > jump]
+        for stamp, value in hits.items():
+            jumps.append({"date": str(pd.Timestamp(stamp).date()), "fund": fund, "return": float(value)})
+    missing = []
+    index = pd.DatetimeIndex(daily.index)
+    if len(index) >= 2:
+        from tsppredictor.calendar import projected_holidays
+
+        cursor = index[0]
+        observed = set(index)
+        while cursor <= index[-1]:
+            day = cursor.date() if hasattr(cursor, "date") else cursor
+            holidays = projected_holidays(day.year)
+            if day.weekday() < 5 and day not in holidays and pd.Timestamp(day) not in observed:
+                missing.append(day.isoformat())
+            cursor += pd.Timedelta(days=1)
+    return {
+        "kind": "snapshot_price_anomalies",
+        "jump_threshold": jump,
+        "jumps": jumps,
+        "missing_trading_dates": missing,
+        "ok": not missing,
+        "note": "Jumps are flags for review. Missing weekdays that are not projected holidays fail the check.",
+    }
 
 
 def core_prices(snap: Snapshot) -> pd.DataFrame:

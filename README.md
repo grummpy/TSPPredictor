@@ -25,6 +25,35 @@ Open the address the server prints. It listens on 127.0.0.1 only.
 
 ## Local dashboard
 
+The **Fund reflection** is the first card on **Today**. It compares keeping an
+allocation, using G as a stability reference, and reviewing market exposure. It
+reports actual TSP share-price returns over 5 and 21 completed sessions. An
+expandable table compares actual monthly index and fund returns published by TSP.
+Neither table is an intraday quote feed.
+Historical frequencies use consecutive non-overlapping 21-session windows
+against G, require at least 40 complete comparisons, and use only comparable
+post-benchmark-change history for I. These frequencies are not forecasts or odds
+that a transfer will help. The research model details are collapsed separately.
+
+Prices are marked historical if they are more than four Eastern calendar days
+old; the screen rechecks that age when opened. For market freshness, refresh
+the official TSP data with `tsp update` before building. Official release
+headlines are optional:
+
+```bash
+tsp reflection-news  # explicit Federal Reserve and BLS RSS fetch, no API key
+tsp build            # offline; includes eligible cached headlines on Today
+```
+
+Headline topics are mapped to plausible fund exposures, not bullish/bearish
+scores. The app names the source and publication date, does not treat headlines
+as a market reaction, and never feeds them to the model. Failed fetches retain
+the last valid local cache. Retrievals expire after 48 hours and headlines
+expire after 21 days; missing or expired news never implies neutral markets.
+News is printed as display context only; to reproduce identical HTML, preserve
+the input news cache and take account of the build clock. Technical backtests
+and purchase/transfer decisions remain separate.
+
 The **History lab** separates factual, bundled TSP.gov monthly fund returns from the experimental model backtests. It opens to the trailing 120 completed calendar months, lets you choose a fund and month range, and can display either the official monthly return or compounded wealth for the selected range. Newer funds retain explicit missing months and their first available month rather than treating absent history as a zero return.
 
 The **Scoreboard** only shows historical out-of-sample backtests. Its daily/monthly and lag selectors switch to the corresponding stored curve and disclose the associated horizon; daily lag is stated in daily sessions, while monthly lag is stated in monthly rows. Those curves are not forecasts or recommendations.
@@ -62,7 +91,7 @@ tsp journal preview --path /tmp/tsp-journal.json  # shows new notes, duplicates,
 tsp journal import --path /tmp/tsp-journal.json   # appends only new notes and saves a timestamped local backup first
 ```
 
-Imports never replace a local note. An identical stable id is a duplicate; an id with different date, fund, reason, or confidence is a conflict that remains local unless the user resolves it outside the tool. The browser uses the same document, previews its additions/duplicates/conflicts, asks before merging new notes, and retains a browser-local pre-import copy. Journal operations are local notes only: they never access a TSP account or submit a transfer.
+By default, imports never replace a local note (`--on-conflict keep-local`); pass `--on-conflict prefer-incoming` (or choose **Import and prefer incoming** in the browser) to replace conflicting entries after saving a backup. An identical stable id is a duplicate; an id with different date, fund, reason, confidence, or tags is a conflict. The browser uses the same document, previews its additions/duplicates/conflicts, asks before merging new notes, and retains a browser-local pre-import copy. Journal operations are local notes only: they never access a TSP account or submit a transfer.
 
 ## Rules the engine models
 
@@ -119,8 +148,8 @@ Why timing usually loses: the independent record assembled by Barfield Financial
 See `docs/NOV22_IDEA_PACK.md` for the full checklist. In short:
 
 - `tsp verify` rechecks every SHA-256 in `dist/data/build-manifest.json`; `tsp serve` re-verifies and the page shows a provenance badge. `tsp reproduce` rebuilds into `data/cache/reproduce` and confirms the outputs match (timing fields excluded).
-- `tsp journal add --tags`, `journal list --tag`, `journal diff`, `journal stats`, `journal review --month`, `journal calibration [--html card.html]`, `journal sync --folder`, and `journal import --on-conflict prefer-incoming` (always after a backup). Interchange files carry the not-advice notice.
-- `tsp ift log/summary`: a personal diary of the two monthly transfers (never submits anything).
+- `tsp journal add --tags`, `journal list [--tag TAG]`, `journal diff --path FILE`, `journal stats --path FILE`, `journal review --month YYYY-MM`, `journal calibration [--html card.html]`, `journal sync --folder DIR`, and `journal import --path FILE --on-conflict prefer-incoming` (always after a backup). Interchange files carry the not-advice notice.
+- `tsp ift log --date YYYY-MM-DD --from MIX --to MIX [--g-only]` and `tsp ift summary --month YYYY-MM`: a personal diary of the two monthly transfers (never submits anything).
 - `tsp releases` and release-day notes in `tsp check`; `tsp vintage-replay`.
 - Optional connectors, all off until installed/configured: ALFRED (`FRED_API_KEY`), BLS ICS, Fed H.15 DDP (`tsp update --h15`), Narwhals, Pointblank, whylogs, MLflow (`MLFLOW_TRACKING_URI`), Obsidian and Evidence.dev exports (`tsp export obsidian|evidence`), and LocalSend (`tsp export localsend --host <private LAN IP>`; loopback/private addresses only, CGNAT, multicast and link-local are refused).
 - For a local BLS schedule use `tsp update --ics-file /path/to/bls.ics` (offline); for a calendar-only BLS fetch use `tsp update --skip-tsp --release-calendar`. The validated upcoming schedule is cached locally with source type and SHA-256 and used only by `tsp releases` and the display alerts in `tsp check`. It does not alter the bundled historical calendar, report/model inputs, or verified builds. A local ICS is user-supplied, not proof of publication.
@@ -130,7 +159,7 @@ Obsidian exports use a stable filename derived from each journal entry ID. Re-ex
 
 ## Privacy
 
-Nothing is transmitted. There is no account, no telemetry, and no API key in the repository. A balance and a retirement year, if you type them, stay in the browser's local storage. `tsp journal add` and `tsp check` write under `data/user/`, which is gitignored, along with `data/cache/` and `.env`. Dollar figures on the page are labeled hypothetical and default to $100,000.
+Nothing is transmitted. There is no account, no telemetry, and no API key in the repository. A balance and a retirement year, if you type them, stay in the browser's local storage. `tsp journal add`, `tsp ift log`, and `tsp check` write under `data/user/`, which is gitignored, along with `data/cache/` and `.env`. Dollar figures on the page are labeled hypothetical and default to $100,000.
 
 ## Limitations
 
@@ -163,3 +192,32 @@ Events belong in `data/snapshot/events.csv` with a unique `event_id`, a `categor
 ## UI reference
 
 The component sheet used for color, badges, the gauge, and the explanation card is `docs/ui-art-reference.jpg`. The transfer meter in the app shows two unrestricted transfers and then G-only. It does not show a six-transfer budget.
+
+## Dec 26 additions
+
+See `docs/DEC26_IDEA_PACK.md`. In short: CLI startup rechecks `data/snapshot/MANIFEST.csv` hashes; backtests still enforce the two-IFT monthly limit and now audit that quota; `tsp dec26-addons` writes the offline desks; `tsp lookahead-leak` poisons future prices and checks that past features do not move. Optional Dec 26 connectors stay off until `enabled=True`.
+
+## Dec 24 additions
+
+See `docs/DEC24_IDEA_PACK.md`. Today shows a noon-ET cutoff countdown and a G-only transfer reminder. The scoreboard adds max months underwater and mutes Sharpe when the active regime bucket has fewer than 30 out-of-sample days. `tsp vintage-replay --delay 1` is the missed-noon stress. `tsp dec24-addons` writes the offline add-on pages.
+
+## Offline research lab
+
+The research lab is separate from the forecast dashboard. It uses selected
+local public-source captures or fictional data, never connects to accounts or
+data providers, and does not alter the scoring engine or add a trade workflow.
+
+```bash
+tsp research-lab tests/fixtures/daily_lab/workbench.json > research.html
+tsp research-lab tests/fixtures/daily_lab/workbench.json --item 175
+python -m tsppredictor.daily_lab --help
+```
+
+Open `research.html` in a browser to see the script-free witness cards and
+charts. The fixture covers vintage-safe replay, series lineage, return units,
+and isolated provider payload adapters. The educational snapshot store
+requires an explicit folder and is not wired to the production dashboard.
+The file-selection witness does not enumerate, copy, or export notes.
+Arrow and Pandera use optional locally installed libraries. Embedded chart
+data and the static Quarto handoff do not require remote scripts; third-party
+rendering and credentials are not invoked by the lab.

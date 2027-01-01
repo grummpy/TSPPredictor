@@ -39,8 +39,12 @@ DIGEST_KEEP_LAST = 5
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        # A failed write must not leave a stray temp file next to the profile.
+        tmp.unlink(missing_ok=True)
 
 
 def history_digest(prices: pd.DataFrame, keep_last: int = DIGEST_KEEP_LAST, rows: int | None = None) -> dict:
@@ -96,7 +100,11 @@ def l_fund_profile(l_frame: pd.DataFrame | None) -> dict:
 
 def compare(previous: dict, current: dict, *, volatility_ratio: float | dict = VOLATILITY_RATIO) -> list[dict]:
     """Flags: fewer rows than before, a return std at least ``volatility_ratio`` times higher or lower,
-    and (Nov 29) new NaN gaps or non-positive prices. ``volatility_ratio`` may be a dict per fund."""
+    and (Nov 29) new NaN gaps or non-positive prices. ``volatility_ratio`` may be a dict per fund.
+
+    The default ``volatility_ratio`` of 1.414 is the old ``z**(1/4)`` threshold
+    (z=4), so the same moves are flagged as before.
+    """
     per_fund = volatility_ratio if isinstance(volatility_ratio, dict) else {}
     default = VOLATILITY_RATIO if isinstance(volatility_ratio, dict) else volatility_ratio
     for value in [default, *per_fund.values()]:
@@ -331,7 +339,18 @@ def accept_one_flag(store: Path | None, fund: str, flag: str, reason: str = "") 
         entry = latest.get("funds", {}).get(fund) or latest.get("l_funds", {}).get(fund)
         if entry is None:
             return {"accepted": False, "reason": f"{fund} is not in the latest profile"}
-        baseline[fund] = entry
+        fields = {
+            "rows_decreased": "count",
+            "volatility_shift": "ret_std",
+            "new_nan_gaps": "nan_gaps",
+            "nonpositive_prices": "nonpositive",
+        }
+        if flag not in fields:
+            return {"accepted": False, "reason": f"cannot accept {flag} individually"}
+        updated = dict(baseline.get(fund) or {})
+        field = fields[flag]
+        updated[field] = entry[field]
+        baseline[fund] = updated
     baseline["_set_at"] = _now_iso()
     _atomic_write(store, json.dumps(baseline, indent=2, sort_keys=True))
     _log_ack(store, {"scope": "one", "cleared": [f"{fund}:{flag}"], "reason": str(reason)[:500],

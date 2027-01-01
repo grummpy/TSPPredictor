@@ -297,3 +297,22 @@ def test_build_writes_nov29_pages(built):
     assert meta["price_profile"]["baseline_age"]["exists"] is True
     assert json.loads((dist / "data" / "nov29-reproduce.json").read_text())["matches"] is True
     assert 'href="addons/fan-lab.html"' in (dist / "index.html").read_text()
+
+
+@pytest.mark.parametrize(
+    "accepted",
+    ["rows_decreased", "volatility_shift", "new_nan_gaps", "nonpositive_prices"],
+)
+def test_accept_one_flag_preserves_other_flags_for_same_fund(tmp_path, accepted):
+    before = {"count": 100, "ret_std": 0.01, "nan_gaps": 0, "nonpositive": 0}
+    now = {"count": 90, "ret_std": 0.03, "nan_gaps": 2, "nonpositive": 1}
+    store = tmp_path / "price_profile.json"
+    store.write_text(json.dumps({"C": before}))
+    flags = prof.compare({"C": before}, {"C": now})
+    assert len(flags) == 4
+    prof._save_history(store, {"funds": {"C": now}, "flags": flags, "data_as_of": "2021-02-01"})
+    result = prof.accept_one_flag(store, "C", accepted, "checked")
+    assert result["accepted"] and result["remaining"] == 3
+    baseline = json.loads(store.read_text())
+    remaining = prof.compare(baseline, {"C": now})
+    assert {f["flag"] for f in remaining} == {f["flag"] for f in flags} - {accepted}

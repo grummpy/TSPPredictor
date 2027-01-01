@@ -95,6 +95,36 @@ def _score_logloss(model, x, y, scaler=None) -> float | None:
         return None
 
 
+def retrain_start_points(
+    dates: pd.DatetimeIndex,
+    h: int,
+    lag: int,
+    cadence: str = "daily",
+    min_rows: int | None = None,
+    min_span_days: int | None = None,
+) -> list[int]:
+    """Row indexes where walk_forward_models() refits (first row of each month for daily cadence, each year for
+    monthly). Depends only on dates, h, lag and cadence, so the fold layout can be shown without fitting anything."""
+    dates = pd.DatetimeIndex(dates)
+    if min_span_days is None:
+        min_span_days = 5 * 365
+    if min_rows is None:
+        min_rows = 504 if cadence == "daily" else 36
+    group = dates.to_period("M" if cadence == "daily" else "Y")
+    # Segment starts: first row of each new month (daily) or year (monthly).
+    change = np.flatnonzero(group.asi8[1:] != group.asi8[:-1]) + 1
+    starts = np.concatenate([[0], change])
+    points: list[int] = []
+    for start in starts:
+        s_max = last_train_index(int(start), h, lag)
+        if s_max < min_rows:
+            continue
+        if (dates[s_max] - dates[0]).days < min_span_days:
+            continue
+        points.append(int(start))
+    return points
+
+
 def walk_forward_models(
     features: pd.DataFrame,
     labels: np.ndarray,
@@ -106,6 +136,7 @@ def walk_forward_models(
     fit_hgb: bool = True,
     min_rows: int | None = None,
     min_span_days: int | None = None,
+    max_train_days: int | None = None,
 ) -> dict:
     """Monthly (daily cadence) or annual (monthly cadence) refits.
 
@@ -122,24 +153,11 @@ def walk_forward_models(
     trials: list[dict] = []
     snapshots: list[dict] = []
     chosen = {"C": 1.0, "depth": 3, "n_iter": 30}
-    if min_span_days is None:
-        min_span_days = 5 * 365
     if min_rows is None:
         min_rows = 504 if cadence == "daily" else 36
     cal_len = 252 if cadence == "daily" else 12
-    group = dates.to_period("M" if cadence == "daily" else "Y")
-    # Segment starts: first row of each new month (daily) or year (monthly).
-    change = np.flatnonzero(group.asi8[1:] != group.asi8[:-1]) + 1
-    starts = np.concatenate([[0], change])
     # Predict only once a model exists; group rows between retrain points.
-    retrain_points = []
-    for start in starts:
-        s_max = last_train_index(int(start), h, lag)
-        if s_max < min_rows:
-            continue
-        if (dates[s_max] - dates[0]).days < min_span_days:
-            continue
-        retrain_points.append(int(start))
+    retrain_points = retrain_start_points(dates, h, lag, cadence, min_rows, min_span_days)
     if not retrain_points:
         return {
             "logistic": proba_logit,
@@ -154,9 +172,12 @@ def walk_forward_models(
         stop = boundaries[i + 1]
         s_max = last_train_index(start, h, lag)
         eligible = np.arange(0, s_max + 1)
-        finite_frac = np.isfinite(x_all[eligible]).mean(axis=1)
+        if max_train_days is not None:
+            cutoff = dates[start] - pd.Timedelta(days=int(max_train_days))
+            eligible = eligible[dates[eligible] >= cutoff]
+        finite_frac = np.isfinite(x_all[eligible]).mean(axis=1) if len(eligible) else np.array([])
         y_ok = np.fromiter((y_all[j] is not None for j in eligible), dtype=bool, count=len(eligible))
-        train_idx = eligible[y_ok & (finite_frac > 0.6)]
+        train_idx = eligible[y_ok & (finite_frac > 0.6)] if len(eligible) else eligible
         if len(train_idx) < min_rows:
             continue
         if len(train_idx) <= cal_len + 40:
