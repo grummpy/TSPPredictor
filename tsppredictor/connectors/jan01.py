@@ -333,10 +333,11 @@ def catboost_walkforward_challenger(
     preds = clf.predict(X_test)
     acc = float(np.mean(np.asarray(preds) == y_test.to_numpy()))
 
+    pos_class = clf.classes_[0]
     train_gate_df = X_train.copy()
-    train_gate_df["label"] = (y_train == y_train.iloc[0]).astype(int)
+    train_gate_df["label"] = (y_train == pos_class).astype(int)
     test_gate_df = X_test.copy()
-    test_gate_df["label"] = (y_test == y_train.iloc[0]).astype(int)
+    test_gate_df["label"] = (y_test == pos_class).astype(int)
     test_gate_df["prob"] = probs[:, 0] if probs.ndim == 2 else probs
     gate = run_tsp_pretrain_gate(
         train_gate_df,

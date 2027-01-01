@@ -202,7 +202,8 @@ def test_imp1_drift_path_allocation_ribbon(sample_prices: pd.DataFrame) -> None:
     targets[30] = [0.2, 0.0, 0.8, 0.0, 0.0]
     res = j.drift_path_allocation_ribbon(sub, targets)
     assert res["rebalances_silently"] is False
-    assert "Drift Path Allocation Ribbon" in res["html"]
+    assert res["accepted_transfers"] == 1
+    assert "Accepted transfers: 1" in res["html"]
 
 
 def test_imp2_embargo_boundary_explorer(sample_prices: pd.DataFrame, sample_ml_split: tuple[pd.DataFrame, pd.DataFrame]) -> None:
@@ -446,3 +447,27 @@ def test_cli_jan01_addons_smoke(tmp_path: Path) -> None:
     assert (out_dir / "correlation-weather-map.html").exists()
     assert (out_dir / "retired-l-fund-museum.html").exists()
     assert (out_dir / "hud-reconciliation-packet.json").exists()
+
+
+def test_fn8_attribute_transfer_applies_after_posting_close() -> None:
+    dates = pd.bdate_range("2026-01-02", periods=5)
+    # C doubles on day 2 (posting date of G -> C transfer); portfolio must NOT earn day 2's jump
+    px = pd.DataFrame(
+        {
+            "G": [10.0, 10.0, 10.0, 10.0, 10.0],
+            "F": [10.0, 10.0, 10.0, 10.0, 10.0],
+            "C": [10.0, 10.0, 20.0, 22.0, 22.0],
+            "S": [10.0, 10.0, 10.0, 10.0, 10.0],
+            "I": [10.0, 10.0, 10.0, 10.0, 10.0],
+        },
+        index=dates,
+    )
+    hist = [
+        {"posting_date": str(dates[0].date()), "weights": {"G": 1.0}},
+        {"posting_date": str(dates[2].date()), "weights": {"C": 1.0}},
+    ]
+    res = j.attribute_return_by_holding(hist, px)
+    # Only day 3's +10% (20 -> 22) should be earned, not day 2's +100% (10 -> 20)
+    assert res["total_return"] == pytest.approx(0.10, abs=1e-9)
+    assert res["by_fund"]["C"] == pytest.approx(0.10, abs=1e-9)
+    assert res["by_fund"]["G"] == pytest.approx(0.0, abs=1e-9)

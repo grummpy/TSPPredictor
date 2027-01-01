@@ -425,31 +425,33 @@ def attribute_return_by_holding(
     weights = np.zeros((n, len(FUNDS)), dtype=float)
     intervals: list[dict[str, Any]] = []
 
-    # Vectorized per-interval drift (no 3000-step Python loop)
+    # Vectorized per-interval drift matching simulate_targets:
+    # initial allocation starts at session 0; subsequent transfers post at close[pos]
+    # so prior holdings earn session pos and new weights earn starting at session pos + 1
+    # drifting from close[pos].
     arr_px = px.to_numpy(dtype=float)
-    boundaries: list[tuple[int, np.ndarray]] = [(0, events[0][1])]
+    # Tuples of (earn_start_idx, drift_base_idx, weights)
+    boundaries: list[tuple[int, int, np.ndarray]] = [(0, 0, events[0][1])]
     for ev_dt, ev_w in events[1:]:
         pos = int(dates.searchsorted(ev_dt, side="left"))
-        if pos <= 0:
-            boundaries[0] = (0, ev_w)
-        elif pos < n:
-            if boundaries[-1][0] == pos:
-                boundaries[-1] = (pos, ev_w)
-            else:
-                boundaries.append((pos, ev_w))
-
-    for bi, (start_i, w_init) in enumerate(boundaries):
-        end_i = boundaries[bi + 1][0] if bi + 1 < len(boundaries) else n
-        seg_px = arr_px[start_i:end_i]
-        # Start-of-session weights: session start_i earns return using w_init, then drifts with prior closes
-        if len(seg_px) == 1:
-            weights[start_i] = w_init
+        if pos >= n - 1:
+            continue
+        earn_start = pos + 1
+        if boundaries[-1][0] == earn_start:
+            boundaries[-1] = (earn_start, pos, ev_w)
         else:
-            prev_px = np.vstack([seg_px[0:1], seg_px[:-1]])
-            growth = prev_px / seg_px[0:1]
-            vals = growth * w_init[None, :]
-            tots = vals.sum(axis=1, keepdims=True)
-            weights[start_i:end_i] = np.where(tots > 0, vals / tots, w_init[None, :])
+            boundaries.append((earn_start, pos, ev_w))
+
+    for bi, (start_i, base_i, w_init) in enumerate(boundaries):
+        end_i = boundaries[bi + 1][0] if bi + 1 < len(boundaries) else n
+        if start_i >= end_i:
+            continue
+        # Session t earns return using weights drifted from close[base_i] to close[t - 1]
+        prev_indices = np.maximum(np.arange(start_i, end_i) - 1, base_i)
+        growth = arr_px[prev_indices] / arr_px[base_i : base_i + 1]
+        vals = growth * w_init[None, :]
+        tots = vals.sum(axis=1, keepdims=True)
+        weights[start_i:end_i] = np.where(tots > 0, vals / tots, w_init[None, :])
         intervals.append(
             {
                 "start": str(dates[start_i].date()),
@@ -572,7 +574,7 @@ def drift_path_allocation_ribbon(
     px = prices.loc[:, list(FUNDS)].astype(float)
     sim = simulate_targets(pd.DatetimeIndex(px.index), targets, lag=lag, prices=px)
     w = pd.DataFrame(sim["weights"], index=px.index, columns=list(FUNDS))
-    transfers = [ev for ev in sim.get("events", []) if ev.get("accepted")]
+    n_transfers = int(sim.get("n_transfers", 0))
     max_drift = float((w.max(axis=0) - w.min(axis=0)).max()) if not w.empty else 0.0
     rows_html = "".join(
         f"<tr><td>{html.escape(str(pd.Timestamp(dt).date()))}</td>"
@@ -582,13 +584,13 @@ def drift_path_allocation_ribbon(
     )
     snippet = (
         "<section class='drift-ribbon'><h3>Drift Path Allocation Ribbon (No Silent Rebalance)</h3>"
-        f"<p>Accepted transfers: {len(transfers)} | Max single-fund weight drift: {max_drift * 100:.2f} pp</p>"
+        f"<p>Accepted transfers: {n_transfers} | Max single-fund weight drift: {max_drift * 100:.2f} pp</p>"
         f"<table><thead><tr><th>Date</th>{''.join(f'<th>{f}</th>' for f in FUNDS)}</tr></thead>"
         f"<tbody>{rows_html}</tbody></table></section>"
     )
     return {
         "weights": w,
-        "accepted_transfers": len(transfers),
+        "accepted_transfers": n_transfers,
         "max_weight_drift": max_drift,
         "rebalances_silently": False,
         "html": snippet,
